@@ -1,0 +1,17 @@
+model RoutingModel:
+
+    inputs:
+        demand: Index
+
+    config:
+        policy: str = "shortest_path"
+
+    outputs:
+        cost: Index
+
+    compute:
+        if config.policy == "shortest_path":
+            outputs.cost = inputs.demand * 2.0
+        else:
+            outputs.cost = inputs.demand * 1.0
+        end

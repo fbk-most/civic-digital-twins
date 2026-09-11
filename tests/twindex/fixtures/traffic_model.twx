@@ -1,0 +1,13 @@
+model TrafficModel:
+
+    inputs:
+        ts_inflow, ts_starting: Timeseries
+
+    functions:
+        ts_solve
+
+    outputs:
+        traffic: Timeseries
+
+    compute:
+        outputs.traffic: Timeseries = call ts_solve(inputs.ts_inflow + inputs.ts_starting)

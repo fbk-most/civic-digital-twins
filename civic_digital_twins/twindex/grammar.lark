@@ -1,0 +1,135 @@
+// Twindex grammar: leaf-model definitions compiling to @define-contract Python.
+//
+// Whitespace (including newlines) is not significant. Every block and
+// statement list is self-delimiting via keyword lookahead: field_decl/stmt
+// only ever start with NAME or "if", and block keywords are reserved
+// literals the lexer always prefers over NAME, so a repetition like
+// `field_decl+` naturally stops the moment the next block keyword appears.
+// The one exception is `if`/`else`: a statement inside a then-branch is
+// lexically indistinguishable from one in the enclosing scope, so that's
+// the only construct needing an explicit terminator ("end").
+//
+// `compute:` is mandatory and always last, not one more `?block`
+// alternative: "inputs"/"outputs"/"expose"/"config" also open a
+// `NAMESPACE.`-qualified statement inside `compute:` (`outputs.cost =
+// ...`), so if another such block could legally follow `compute:`, the
+// parser couldn't tell "start a new block" from "continue this statement
+// list" from one token of lookahead. Every real model declares fields
+// before computing from them anyway.
+
+start: "model" NAME ":" block* compute_block
+
+?block: inputs_block
+      | outputs_block
+      | expose_block
+      | config_block
+      | functions_block
+
+inputs_block: "inputs" ":" field_decl+
+outputs_block: "outputs" ":" field_decl+
+expose_block: "expose" ":" field_decl+
+functions_block: "functions" ":" func_decl+
+config_block: "config" ":" config_decl+
+compute_block: "compute" ":" stmt+
+
+field_decl: NAME ("," NAME)* ":" field_type
+?field_type: "Index" "[" INT "]" -> index_array_type
+           | "Index" -> index_type
+           | "Timeseries" -> timeseries_type
+           | "Distribution" -> distribution_type
+
+func_decl: NAME ("," NAME)*
+
+config_decl: NAME ":" scalar_type "=" literal
+?scalar_type: "str" -> str_type
+            | "float" -> float_type
+            | "int" -> int_type
+            | "bool" -> bool_type
+
+?literal: NUMBER -> number
+        | ESCAPED_STRING -> string
+        | "True" -> true_
+        | "False" -> false_
+
+?stmt: assign_stmt
+     | unrolled_assign_stmt
+     | if_stmt
+
+// A target with no namespace prefix is a scratch local, never part of the
+// contract; "outputs."/"expose." populate a declared field; "inputs."/
+// "config." are rejected as assignment targets downstream (they're
+// read-only), not in the grammar itself, to give a clearer error message.
+assign_stmt: [NAMESPACE "."] NAME (":" field_type)? "=" expr
+unrolled_assign_stmt: [NAMESPACE "."] NAME "[" NAME "]" "=" expr "for" NAME "in" range_expr
+range_expr: INT ".." INT
+
+if_stmt: "if" expr ":" suite ("else" ":" suite)? "end"
+suite: stmt+
+
+// --- Expression sublanguage ---------------------------------------------
+
+?expr: or_test
+
+?or_test: and_test ("or" and_test)*      -> bool_or
+?and_test: not_test ("and" not_test)*    -> bool_and
+?not_test: "not" not_test                -> not_op
+         | comparison
+
+?comparison: arith (comp_op arith)?      -> compare
+!comp_op: "==" | "!=" | "<=" | ">=" | "<" | ">"
+
+?arith: arith add_op term                -> binop
+      | term
+!add_op: "+" | "-"
+?term: term mul_op unary                 -> binop
+     | unary
+!mul_op: "*" | "/"
+?unary: "-" unary                        -> neg
+      | atom
+
+?atom: NUMBER                            -> number
+     | ESCAPED_STRING                    -> string
+     | "True"                            -> true_
+     | "False"                           -> false_
+     | attr_expr
+     | index_expr
+     | func_call
+     | sum_expr
+     | piecewise_expr
+     | call_expr
+     | NAME                              -> name_ref
+     | "(" expr ")"
+
+// inputs.name / config.name / outputs.name / expose.name — every declared
+// field is always read through its namespace; a bare NAME (name_ref, above)
+// is always a scratch local with no contractual meaning.
+attr_expr: NAMESPACE "." NAME
+NAMESPACE.2: "inputs" | "config" | "outputs" | "expose"
+
+index_expr: [NAMESPACE "."] NAME "[" index_key "]"
+?index_key: NAME -> index_var
+          | INT -> index_lit
+
+func_call: FUNC_NAME "(" expr ")"
+FUNC_NAME: "exp"
+
+sum_expr: "sum" "(" expr "for" NAME "in" range_expr ")"
+
+piecewise_expr: "piecewise" "(" piecewise_clause ("," piecewise_clause)* "," piecewise_default ","? ")"
+piecewise_clause: expr "if" expr
+piecewise_default: expr "otherwise"
+
+call_expr: "call" NAME "(" [call_args] ")"
+call_args: expr ("," expr)*
+
+// --- Terminals ------------------------------------------------------------
+
+%import common.CNAME -> NAME
+%import common.INT
+%import common.NUMBER
+%import common.ESCAPED_STRING
+%import common.WS
+%import common.SH_COMMENT -> COMMENT
+
+%ignore WS
+%ignore COMMENT

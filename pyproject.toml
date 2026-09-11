@@ -61,6 +61,14 @@ dependencies = [
     "scipy>=1.18.0",
 ]
 
+# Optional Dependencies (Twindex — the DSL compiler; not required by core dt_model)
+[project.optional-dependencies]
+
+twindex = [
+    "lark>=1.2",
+    "ruff>=0.15.22",   # also formats generated code
+]
+
 # Optional Dependencies (Dev)
 [dependency-groups]
 

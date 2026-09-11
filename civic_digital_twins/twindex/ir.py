@@ -1,0 +1,190 @@
+"""Intermediate representation produced by :mod:`.transformer`, consumed by :mod:`.codegen`."""
+
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import dataclasses
+
+# --- Field/block declarations ----------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Field:
+    """One ``inputs``/``outputs``/``expose`` field: ``name: Type`` or ``name: Index[size]``."""
+
+    name: str
+    type: str  # "Index" | "Timeseries" | "Distribution"
+    size: int | None = None  # set only for the "Index[N]" fixed-size sugar
+
+
+@dataclasses.dataclass(frozen=True)
+class ConfigField:
+    """One ``config`` field: ``name: scalar_type = default``."""
+
+    name: str
+    type: str  # "str" | "float" | "int" | "bool"
+    default: str | float | int | bool
+
+
+# --- Expressions -------------------------------------------------------------
+
+
+class Expr:
+    """Base marker for expression IR nodes.
+
+    Number/string/bool literals have no dedicated node type: the transformer
+    returns plain Python ``int``/``float``/``str``/``bool`` values directly,
+    and :mod:`.codegen` compiles those straight to ``ast.Constant``.
+    """
+
+
+@dataclasses.dataclass(frozen=True)
+class NameRef(Expr):
+    """A bare identifier, resolved against inputs/locals/loop vars by :mod:`.codegen`."""
+
+    name: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Attr(Expr):
+    """``inputs.name`` / ``config.name`` / ``outputs.name`` / ``expose.name``.
+
+    Every declared field is always read through its namespace; a bare
+    :class:`NameRef` is always a scratch local with no contractual meaning
+    — see :class:`Assign`.
+    """
+
+    namespace: str  # "inputs" | "config" | "outputs" | "expose"
+    name: str
+
+
+@dataclasses.dataclass(frozen=True)
+class IndexExpr(Expr):
+    """``name[e]`` / ``inputs.name[e]`` / ... — a subscript into a fixed-size ``Index[N]`` field."""
+
+    namespace: str | None  # None for a scratch local; "inputs" | "outputs" | "expose" otherwise
+    name: str
+    key: str | int  # str for a loop variable, int for a literal index
+
+
+@dataclasses.dataclass(frozen=True)
+class UnaryOp(Expr):
+    """``-a`` or ``not a``."""
+
+    op: str  # "-" | "not"
+    operand: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class BinOp(Expr):
+    """``a <op> b`` for ``+ - * /``."""
+
+    op: str  # "+" | "-" | "*" | "/"
+    left: Expr
+    right: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class BoolOp(Expr):
+    """``a and b and ...`` or ``a or b or ...``."""
+
+    op: str  # "and" | "or"
+    values: tuple[Expr, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class Compare(Expr):
+    """``a <op> b`` for ``== != <= >= < >``."""
+
+    op: str  # "==" | "!=" | "<=" | ">=" | "<" | ">"
+    left: Expr
+    right: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class FuncCall(Expr):
+    """A named built-in function, e.g. ``exp(x)`` -> ``graph.exp(x)``."""
+
+    func: str
+    arg: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class SumFor(Expr):
+    """``sum(expr for e in start..stop)`` — compile-time unrolled into a ``+`` chain."""
+
+    body: Expr
+    var: str
+    start: int
+    stop: int
+
+
+@dataclasses.dataclass(frozen=True)
+class PiecewiseExpr(Expr):
+    """``piecewise(clause, ..., default)``, an evaluation-time branch."""
+
+    clauses: tuple[tuple[Expr, Expr], ...]  # (value, condition) pairs
+    default: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class CallExpr(Expr):
+    """``call name(args)`` — the function-call escape hatch."""
+
+    name: str
+    args: tuple[Expr, ...]
+
+
+# --- Statements ---------------------------------------------------------------
+
+
+class Stmt:
+    """Base marker for compute-statement IR nodes."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Assign(Stmt):
+    """``name = expr`` (scratch local) or ``outputs.name = expr`` / ``expose.name = expr`` (declared field)."""
+
+    namespace: str | None  # None for a scratch local; "outputs" | "expose" otherwise
+    name: str
+    type: str | None  # explicit inline type, if given ("Index" | "Timeseries" | "Distribution")
+    value: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class UnrolledAssign(Stmt):
+    """``[outputs./expose.]name[e] = expr for e in start..stop`` — becomes a list comprehension."""
+
+    namespace: str | None  # None for a scratch local; "outputs" | "expose" otherwise
+    name: str
+    var: str
+    start: int
+    stop: int
+    value: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class If(Stmt):
+    """Construction-time branch: a plain Python ``if``/``else`` in ``compute()``."""
+
+    cond: Expr
+    then: tuple[Stmt, ...]
+    orelse: tuple[Stmt, ...]
+
+
+# --- Top-level model -----------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class ModelDef:
+    """A complete ``model NAME: ...`` declaration."""
+
+    name: str
+    inputs: tuple[Field, ...] = ()
+    outputs: tuple[Field, ...] = ()
+    expose: tuple[Field, ...] = ()
+    config: tuple[ConfigField, ...] = ()
+    functions: tuple[str, ...] = ()
+    compute: tuple[Stmt, ...] = ()

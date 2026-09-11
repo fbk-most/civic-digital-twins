@@ -1,0 +1,485 @@
+"""IR -> Python source: build an ``ast`` tree, ``ast.unparse()``, then ``ruff format``."""
+
+# SPDX-License-Identifier: Apache-2.0
+
+from __future__ import annotations
+
+import ast
+import subprocess
+
+from . import ir
+from .errors import TwindexCompileError
+
+_TYPE_CTOR = {"Index": "Index", "Timeseries": "TimeseriesIndex", "Distribution": "DistributionIndex"}
+_SCALAR_ANNOTATION = {"str": "str", "float": "float", "int": "int", "bool": "bool"}
+_BIN_OPS: dict[str, ast.operator] = {"+": ast.Add(), "-": ast.Sub(), "*": ast.Mult(), "/": ast.Div()}
+_CMP_OPS: dict[str, ast.cmpop] = {
+    "==": ast.Eq(),
+    "!=": ast.NotEq(),
+    "<=": ast.LtE(),
+    ">=": ast.GtE(),
+    "<": ast.Lt(),
+    ">": ast.Gt(),
+}
+
+
+class _Scope:
+    """Tracks which bare names resolve to a scratch local vs. a compile-time-bound loop var.
+
+    Bare names are *never* inputs/config/outputs/expose — every declared
+    field is read through its namespace (``inputs.x``, ``outputs.y``, ...),
+    so a bare name resolving to nothing here is unambiguously undeclared: a
+    :class:`TwindexCompileError`, not a Python ``NameError`` surfacing
+    later at model construction.
+    """
+
+    def __init__(
+        self,
+        local_names: set[str],
+        loop_vars: frozenset[str] = frozenset(),
+        loop_bindings: dict[str, int] | None = None,
+    ) -> None:
+        self.local_names = local_names  # shared, mutated as compute() statements are compiled in order
+        self.loop_vars = loop_vars
+        self.loop_bindings = loop_bindings or {}
+
+    def with_loop_var(self, var: str) -> "_Scope":
+        return _Scope(self.local_names, self.loop_vars | {var}, self.loop_bindings)
+
+    def with_binding(self, var: str, value: int) -> "_Scope":
+        bindings = dict(self.loop_bindings)
+        bindings[var] = value
+        return _Scope(self.local_names, self.loop_vars, bindings)
+
+
+class _Codegen:
+    def __init__(self, model: ir.ModelDef) -> None:
+        self.model = model
+        self._needs_graph = False
+        self._used_ctors: set[str] = set()
+        self._field_type = {f.name: f for f in (*model.outputs, *model.expose)}
+        self._input_names = {f.name for f in model.inputs}
+        self._config_names = {f.name for f in model.config}
+        self._output_names = {f.name for f in model.outputs}
+        self._expose_names = {f.name for f in model.expose}
+        overlap = self._output_names & self._expose_names
+        if overlap:
+            raise TwindexCompileError(
+                f"field(s) {sorted(overlap)} declared in both outputs and expose — "
+                f"a single computed value can only be one or the other"
+            )
+        self._declared_names = self._input_names | self._config_names | self._output_names | self._expose_names
+
+    # -- name resolution ------------------------------------------------------
+
+    def _resolve_name(self, name: str, scope: _Scope) -> ast.expr:
+        """Resolve a bare (unprefixed) name — always a scratch local or a loop variable."""
+        if name in scope.loop_bindings:
+            return ast.Constant(scope.loop_bindings[name])
+        if name in scope.loop_vars:
+            return ast.Name(name, ctx=ast.Load())
+        if name in scope.local_names:
+            return ast.Name(name, ctx=ast.Load())
+        raise TwindexCompileError(
+            f"{name!r} is not declared — did you mean 'inputs.{name}', 'config.{name}', "
+            f"'outputs.{name}', or 'expose.{name}'?"
+        )
+
+    def _resolve_attr(self, namespace: str, name: str, scope: _Scope) -> ast.expr:
+        """Resolve a namespace-qualified read (``inputs.x`` / ``config.x`` / ``outputs.x`` / ``expose.x``)."""
+        if namespace == "inputs":
+            if name not in self._input_names:
+                raise TwindexCompileError(f"'inputs.{name}' is not a declared input field")
+            return ast.Attribute(value=ast.Name("inputs", ctx=ast.Load()), attr=name, ctx=ast.Load())
+        if namespace == "config":
+            if name not in self._config_names:
+                raise TwindexCompileError(f"'config.{name}' is not a declared config field")
+            return ast.Attribute(value=ast.Name("config", ctx=ast.Load()), attr=name, ctx=ast.Load())
+        if namespace == "outputs":
+            if name not in self._output_names:
+                raise TwindexCompileError(f"'outputs.{name}' is not a declared output field")
+        elif namespace == "expose":
+            if name not in self._expose_names:
+                raise TwindexCompileError(f"'expose.{name}' is not a declared expose field")
+        # outputs/expose have no namespace object at the Python level — @define's
+        # compute() only constructs Outputs(...)/Expose(...) at the return
+        # statement, so a declared output/expose field is just the plain local
+        # variable it was assigned to (see _compile_stmt's Assign/UnrolledAssign
+        # handling, which uses the bare field name as the Python variable name).
+        if name not in scope.local_names:
+            raise TwindexCompileError(f"'{namespace}.{name}' is read before being assigned")
+        return ast.Name(name, ctx=ast.Load())
+
+    def _resolve_assign_target(self, namespace: str | None, name: str) -> None:
+        """Validate an assignment target; raises on misuse. Returns nothing — the Python variable is always *name*."""
+        if namespace == "inputs" or namespace == "config":
+            raise TwindexCompileError(f"cannot assign to '{namespace}.{name}' — {namespace} is read-only")
+        if namespace == "outputs" and name not in self._output_names:
+            raise TwindexCompileError(f"'outputs.{name}' is not a declared output field")
+        if namespace == "expose" and name not in self._expose_names:
+            raise TwindexCompileError(f"'expose.{name}' is not a declared expose field")
+        if namespace is None and name in self._declared_names:
+            raise TwindexCompileError(
+                f"{name!r} collides with a declared field — use 'outputs.{name}' or 'expose.{name}' "
+                f"if that's what you mean, or rename this scratch local"
+            )
+
+    # -- expressions ------------------------------------------------------------
+
+    def _compile_expr(self, expr: object, scope: _Scope, *, bitwise: bool = False) -> ast.expr:
+        if isinstance(expr, bool):
+            return ast.Constant(expr)
+        if isinstance(expr, (int, float, str)):
+            return ast.Constant(expr)
+        if isinstance(expr, ir.NameRef):
+            return self._resolve_name(expr.name, scope)
+        if isinstance(expr, ir.Attr):
+            return self._resolve_attr(expr.namespace, expr.name, scope)
+        if isinstance(expr, ir.IndexExpr):
+            base = (
+                self._resolve_name(expr.name, scope)
+                if expr.namespace is None
+                else self._resolve_attr(expr.namespace, expr.name, scope)
+            )
+            key = expr.key
+            if isinstance(key, int):
+                key_node: ast.expr = ast.Constant(key)
+            elif key in scope.loop_bindings:
+                key_node = ast.Constant(scope.loop_bindings[key])
+            elif key in scope.loop_vars:
+                key_node = ast.Name(key, ctx=ast.Load())
+            else:
+                raise TwindexCompileError(f"{key!r} is not a bound loop variable in this context")
+            return ast.Subscript(value=base, slice=key_node, ctx=ast.Load())
+        if isinstance(expr, ir.UnaryOp):
+            operand = self._compile_expr(expr.operand, scope, bitwise=bitwise)
+            if expr.op == "not":
+                op: ast.unaryop = ast.Invert() if bitwise else ast.Not()
+            else:
+                op = ast.USub()
+            return ast.UnaryOp(op=op, operand=operand)
+        if isinstance(expr, ir.BinOp):
+            return ast.BinOp(
+                left=self._compile_expr(expr.left, scope, bitwise=bitwise),
+                op=_BIN_OPS[expr.op],
+                right=self._compile_expr(expr.right, scope, bitwise=bitwise),
+            )
+        if isinstance(expr, ir.BoolOp):
+            values = [self._compile_expr(v, scope, bitwise=bitwise) for v in expr.values]
+            if bitwise:
+                # graph Node conditions need elementwise &/| (Node has no truthy __bool__);
+                # left-fold since ast.BinOp is strictly binary, unlike ast.BoolOp.
+                bitop: ast.operator = ast.BitAnd() if expr.op == "and" else ast.BitOr()
+                node = values[0]
+                for v in values[1:]:
+                    node = ast.BinOp(left=node, op=bitop, right=v)
+                return node
+            boolop = ast.And() if expr.op == "and" else ast.Or()
+            return ast.BoolOp(op=boolop, values=values)
+        if isinstance(expr, ir.Compare):
+            # Parenthesization is handled by ast.unparse() based on real operator
+            # precedence, which is why this is safe even though & / | bind tighter
+            # than comparisons in Python.
+            return ast.Compare(
+                left=self._compile_expr(expr.left, scope, bitwise=bitwise),
+                ops=[_CMP_OPS[expr.op]],
+                comparators=[self._compile_expr(expr.right, scope, bitwise=bitwise)],
+            )
+        if isinstance(expr, ir.FuncCall):
+            self._needs_graph = True
+            return ast.Call(
+                func=ast.Attribute(value=ast.Name("graph", ctx=ast.Load()), attr=expr.func, ctx=ast.Load()),
+                args=[self._compile_expr(expr.arg, scope, bitwise=bitwise)],
+                keywords=[],
+            )
+        if isinstance(expr, ir.SumFor):
+            return self._compile_sum_for(expr, scope)
+        if isinstance(expr, ir.PiecewiseExpr):
+            return self._compile_piecewise(expr, scope)
+        if isinstance(expr, ir.CallExpr):
+            self._needs_graph = True
+            args = [ast.Constant(expr.name), *(self._compile_expr(a, scope, bitwise=bitwise) for a in expr.args)]
+            return ast.Call(
+                func=ast.Attribute(value=ast.Name("graph", ctx=ast.Load()), attr="function_call", ctx=ast.Load()),
+                args=args,
+                keywords=[],
+            )
+        raise TwindexCompileError(f"unsupported expression node: {expr!r}")
+
+    def _compile_sum_for(self, expr: ir.SumFor, scope: _Scope) -> ast.expr:
+        if expr.stop <= expr.start:
+            raise TwindexCompileError(f"sum(... for {expr.var} in {expr.start}..{expr.stop}) is empty")
+        terms = [self._compile_expr(expr.body, scope.with_binding(expr.var, i)) for i in range(expr.start, expr.stop)]
+        node = terms[0]
+        for term in terms[1:]:
+            node = ast.BinOp(left=node, op=ast.Add(), right=term)
+        return node
+
+    def _compile_piecewise(self, expr: ir.PiecewiseExpr, scope: _Scope) -> ast.expr:
+        # Conditions are graph Node values (evaluated per-ensemble-member) so
+        # and/or/not compile to elementwise &/|/~, not Python's short-circuit
+        # bool operators — matching the hand-written models (e.g. bologna_model.py's
+        # `(inputs.ts >= inputs.i_p_start_time) & (inputs.ts <= inputs.i_p_end_time)`).
+        self._needs_graph = True
+        clauses: list[ast.expr] = [
+            ast.Tuple(
+                elts=[self._compile_expr(value, scope), self._compile_expr(cond, scope, bitwise=True)], ctx=ast.Load()
+            )
+            for value, cond in expr.clauses
+        ]
+        clauses.append(ast.Tuple(elts=[self._compile_expr(expr.default, scope), ast.Constant(True)], ctx=ast.Load()))
+        return ast.Call(
+            func=ast.Attribute(value=ast.Name("graph", ctx=ast.Load()), attr="piecewise", ctx=ast.Load()),
+            args=clauses,
+            keywords=[],
+        )
+
+    # -- compute() statements --------------------------------------------------------
+
+    def _wrap_ctor_for(self, name: str, inline_type: str | None) -> str | None:
+        if inline_type is not None:
+            return _TYPE_CTOR[inline_type]
+        field = self._field_type.get(name)
+        if field is not None:
+            return _TYPE_CTOR[field.type]
+        return None
+
+    def _compile_stmt(self, stmt: ir.Stmt, scope: _Scope) -> ast.stmt:
+        if isinstance(stmt, ir.Assign):
+            self._resolve_assign_target(stmt.namespace, stmt.name)
+            value_ast = self._compile_expr(stmt.value, scope)
+            ctor = self._wrap_ctor_for(stmt.name, stmt.type)
+            if ctor is not None:
+                self._used_ctors.add(ctor)
+                rhs: ast.expr = ast.Call(
+                    func=ast.Name(ctor, ctx=ast.Load()), args=[ast.Constant(stmt.name), value_ast], keywords=[]
+                )
+            else:
+                rhs = value_ast
+            scope.local_names.add(stmt.name)
+            return ast.Assign(targets=[ast.Name(stmt.name, ctx=ast.Store())], value=rhs)
+        if isinstance(stmt, ir.UnrolledAssign):
+            self._resolve_assign_target(stmt.namespace, stmt.name)
+            self._used_ctors.add("Index")
+            sub_scope = scope.with_loop_var(stmt.var)
+            elt_value = self._compile_expr(stmt.value, sub_scope)
+            label = ast.JoinedStr(
+                values=[
+                    ast.Constant(f"{stmt.name}_"),
+                    ast.FormattedValue(value=ast.Name(stmt.var, ctx=ast.Load()), conversion=-1),
+                ]
+            )
+            wrapped = ast.Call(func=ast.Name("Index", ctx=ast.Load()), args=[label, elt_value], keywords=[])
+            comp = ast.ListComp(
+                elt=wrapped,
+                generators=[
+                    ast.comprehension(
+                        target=ast.Name(stmt.var, ctx=ast.Store()),
+                        iter=ast.Call(
+                            func=ast.Name("range", ctx=ast.Load()),
+                            args=[ast.Constant(stmt.start), ast.Constant(stmt.stop)],
+                            keywords=[],
+                        ),
+                        ifs=[],
+                        is_async=0,
+                    )
+                ],
+            )
+            scope.local_names.add(stmt.name)
+            return ast.Assign(targets=[ast.Name(stmt.name, ctx=ast.Store())], value=comp)
+        if isinstance(stmt, ir.If):
+            test = self._compile_expr(stmt.cond, scope)
+            then_body = [self._compile_stmt(s, scope) for s in stmt.then] or [ast.Pass()]
+            orelse_body = [self._compile_stmt(s, scope) for s in stmt.orelse] if stmt.orelse else []
+            return ast.If(test=test, body=then_body, orelse=orelse_body)
+        raise TwindexCompileError(f"unsupported statement node: {stmt!r}")
+
+    # -- inner @inputs/@outputs/@expose/@config/@functions classes ------------------
+
+    def _field_classdef(self, class_name: str, decorator: str, fields: tuple[ir.Field, ...]) -> ast.ClassDef:
+        body: list[ast.stmt] = []
+        for f in fields:
+            ctor = _TYPE_CTOR[f.type]
+            self._used_ctors.add(ctor)
+            annotation: ast.expr
+            if f.size is not None:
+                annotation = ast.Subscript(
+                    value=ast.Name("list", ctx=ast.Load()), slice=ast.Name(ctor, ctx=ast.Load()), ctx=ast.Load()
+                )
+            else:
+                annotation = ast.Name(ctor, ctx=ast.Load())
+            body.append(
+                ast.AnnAssign(target=ast.Name(f.name, ctx=ast.Store()), annotation=annotation, value=None, simple=1)
+            )
+        return ast.ClassDef(
+            name=class_name,
+            bases=[],
+            keywords=[],
+            body=body or [ast.Pass()],
+            decorator_list=[ast.Name(decorator, ctx=ast.Load())],
+            type_params=[],
+        )
+
+    def _config_classdef(self) -> ast.ClassDef:
+        body: list[ast.stmt] = []
+        for f in self.model.config:
+            annotation = ast.Name(_SCALAR_ANNOTATION[f.type], ctx=ast.Load())
+            body.append(
+                ast.AnnAssign(
+                    target=ast.Name(f.name, ctx=ast.Store()),
+                    annotation=annotation,
+                    value=ast.Constant(f.default),
+                    simple=1,
+                )
+            )
+        return ast.ClassDef(
+            name="Config",
+            bases=[],
+            keywords=[],
+            body=body or [ast.Pass()],
+            decorator_list=[ast.Name("config", ctx=ast.Load())],
+            type_params=[],
+        )
+
+    def _functions_classdef(self) -> ast.ClassDef:
+        body: list[ast.stmt] = [
+            ast.AnnAssign(
+                target=ast.Name(name, ctx=ast.Store()),
+                annotation=ast.Name("Functor", ctx=ast.Load()),
+                value=None,
+                simple=1,
+            )
+            for name in self.model.functions
+        ]
+        return ast.ClassDef(
+            name="Functions",
+            bases=[],
+            keywords=[],
+            body=body or [ast.Pass()],
+            decorator_list=[ast.Name("functions", ctx=ast.Load())],
+            type_params=[],
+        )
+
+    # -- compute() ----------------------------------------------------------------
+
+    def _compute_funcdef(self) -> ast.FunctionDef:
+        model = self.model
+        scope = _Scope(local_names=set())
+        stmts = [self._compile_stmt(s, scope) for s in model.compute]
+
+        for f in (*model.outputs, *model.expose):
+            if f.name not in scope.local_names:
+                raise TwindexCompileError(f"output/expose field {f.name!r} is never assigned in compute")
+
+        outputs_call = ast.Call(
+            func=ast.Attribute(value=ast.Name(model.name, ctx=ast.Load()), attr="Outputs", ctx=ast.Load()),
+            args=[],
+            keywords=[ast.keyword(arg=f.name, value=ast.Name(f.name, ctx=ast.Load())) for f in model.outputs],
+        )
+        if model.expose:
+            expose_call = ast.Call(
+                func=ast.Attribute(value=ast.Name(model.name, ctx=ast.Load()), attr="Expose", ctx=ast.Load()),
+                args=[],
+                keywords=[ast.keyword(arg=f.name, value=ast.Name(f.name, ctx=ast.Load())) for f in model.expose],
+            )
+            stmts.append(ast.Return(value=ast.Tuple(elts=[outputs_call, expose_call], ctx=ast.Load())))
+            returns: ast.expr = ast.Subscript(
+                value=ast.Name("tuple", ctx=ast.Load()),
+                slice=ast.Tuple(
+                    elts=[ast.Name("Outputs", ctx=ast.Load()), ast.Name("Expose", ctx=ast.Load())], ctx=ast.Load()
+                ),
+                ctx=ast.Load(),
+            )
+        else:
+            stmts.append(ast.Return(value=outputs_call))
+            returns = ast.Name("Outputs", ctx=ast.Load())
+
+        args = [ast.arg(arg="self"), ast.arg(arg="inputs", annotation=ast.Name("Inputs", ctx=ast.Load()))]
+        kwonlyargs: list[ast.arg] = []
+        kw_defaults: list[ast.expr | None] = []
+        if model.functions:
+            kwonlyargs.append(ast.arg(arg="fns", annotation=ast.Name("Functions", ctx=ast.Load())))
+            kw_defaults.append(None)
+        if model.config:
+            kwonlyargs.append(ast.arg(arg="config", annotation=ast.Name("Config", ctx=ast.Load())))
+            kw_defaults.append(None)
+        arguments = ast.arguments(
+            posonlyargs=[],
+            args=args,
+            vararg=None,
+            kwonlyargs=kwonlyargs,
+            kw_defaults=kw_defaults,
+            kwarg=None,
+            defaults=[],
+        )
+        return ast.FunctionDef(
+            name="compute", args=arguments, body=stmts, decorator_list=[], returns=returns, type_params=[]
+        )
+
+    # -- top level ------------------------------------------------------------------
+
+    def build_module(self) -> ast.Module:
+        model = self.model
+        class_body: list[ast.stmt] = [self._field_classdef("Inputs", "inputs", model.inputs)]
+        class_body.append(self._field_classdef("Outputs", "outputs", model.outputs))
+        if model.expose:
+            class_body.append(self._field_classdef("Expose", "expose", model.expose))
+        if model.config:
+            class_body.append(self._config_classdef())
+        if model.functions:
+            class_body.append(self._functions_classdef())
+        class_body.append(self._compute_funcdef())  # populates self._used_ctors/self._needs_graph
+
+        model_classdef = ast.ClassDef(
+            name=model.name,
+            bases=[ast.Name("Model", ctx=ast.Load())],
+            keywords=[],
+            body=class_body,
+            decorator_list=[
+                ast.Call(func=ast.Name("define", ctx=ast.Load()), args=[ast.Constant(model.name)], keywords=[])
+            ],
+            type_params=[],
+        )
+
+        dt_model_names = {"Model", "define", "inputs", "outputs", *sorted(self._used_ctors)}
+        if model.expose:
+            dt_model_names.add("expose")
+        if model.config:
+            dt_model_names.add("config")
+        if model.functions:
+            dt_model_names.add("functions")
+            dt_model_names.add("Functor")
+
+        module_body: list[ast.stmt] = [
+            ast.ImportFrom(
+                module="civic_digital_twins.dt_model",
+                names=[ast.alias(name=n, asname=None) for n in sorted(dt_model_names)],
+                level=0,
+            )
+        ]
+        if self._needs_graph:
+            module_body.append(
+                ast.ImportFrom(
+                    module="civic_digital_twins.dt_model.engine.frontend",
+                    names=[ast.alias(name="graph", asname=None)],
+                    level=0,
+                )
+            )
+        module_body.append(model_classdef)
+
+        module = ast.Module(body=module_body, type_ignores=[])
+        ast.fix_missing_locations(module)
+        return module
+
+
+def _format_with_ruff(source: str) -> str:
+    proc = subprocess.run(["ruff", "format", "-"], input=source, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise TwindexCompileError(f"ruff format failed on generated source:\n{proc.stderr}")
+    return proc.stdout
+
+
+def generate(model: ir.ModelDef) -> str:
+    """Compile a :class:`~.ir.ModelDef` into ``ruff format``-ted Python source."""
+    module = _Codegen(model).build_module()
+    return _format_with_ruff(ast.unparse(module))

@@ -1,0 +1,26 @@
+model InflowSmoke:
+
+    inputs:
+        i_p_cost: Index[3]
+        euro_class_split: Index[3]
+        i_p_fraction_exempted: Index
+        i_b_p50_cost: Distribution
+        ts_inflow, ts: Timeseries
+        i_p_start_time, i_p_end_time: Index
+
+    outputs:
+        avg_cost: Index
+        fraction_rigid: Index
+        modified_inflow: Index
+
+    expose:
+        i_fraction_rigid_euro: Index[3]
+
+    compute:
+        outputs.avg_cost = sum(inputs.i_p_cost[e] * inputs.euro_class_split[e] for e in 0..3)
+
+        expose.i_fraction_rigid_euro[e] = (1 - inputs.i_p_fraction_exempted) * exp(inputs.i_p_cost[e] / inputs.i_b_p50_cost) for e in 0..3
+
+        outputs.fraction_rigid = sum(expose.i_fraction_rigid_euro[e] * inputs.euro_class_split[e] for e in 0..3)
+
+        outputs.modified_inflow = piecewise(inputs.i_p_fraction_exempted * inputs.ts_inflow if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time, inputs.ts_inflow otherwise)
