@@ -12,6 +12,7 @@ from .errors import TwindexCompileError
 
 _TYPE_CTOR = {"Index": "Index", "Timeseries": "TimeseriesIndex", "Distribution": "DistributionIndex"}
 _SCALAR_ANNOTATION = {"str": "str", "float": "float", "int": "int", "bool": "bool"}
+_NAMESPACE_LABEL = {"inputs": "input", "config": "config", "outputs": "output", "expose": "expose"}
 _BIN_OPS: dict[str, ast.operator] = {"+": ast.Add(), "-": ast.Sub(), "*": ast.Mult(), "/": ast.Div()}
 _CMP_OPS: dict[str, ast.cmpop] = {
     "==": ast.Eq(),
@@ -85,22 +86,23 @@ class _Codegen:
             f"'outputs.{name}', or 'expose.{name}'?"
         )
 
+    def _require_declared(self, namespace: str, name: str, names: set[str]) -> None:
+        """Shared "is this name declared in this namespace" check for reads and assignment targets."""
+        if name not in names:
+            raise TwindexCompileError(f"'{namespace}.{name}' is not a declared {_NAMESPACE_LABEL[namespace]} field")
+
     def _resolve_attr(self, namespace: str, name: str, scope: _Scope) -> ast.expr:
         """Resolve a namespace-qualified read (``inputs.x`` / ``config.x`` / ``outputs.x`` / ``expose.x``)."""
         if namespace == "inputs":
-            if name not in self._input_names:
-                raise TwindexCompileError(f"'inputs.{name}' is not a declared input field")
+            self._require_declared(namespace, name, self._input_names)
             return ast.Attribute(value=ast.Name("inputs", ctx=ast.Load()), attr=name, ctx=ast.Load())
         if namespace == "config":
-            if name not in self._config_names:
-                raise TwindexCompileError(f"'config.{name}' is not a declared config field")
+            self._require_declared(namespace, name, self._config_names)
             return ast.Attribute(value=ast.Name("config", ctx=ast.Load()), attr=name, ctx=ast.Load())
         if namespace == "outputs":
-            if name not in self._output_names:
-                raise TwindexCompileError(f"'outputs.{name}' is not a declared output field")
-        elif namespace == "expose":
-            if name not in self._expose_names:
-                raise TwindexCompileError(f"'expose.{name}' is not a declared expose field")
+            self._require_declared(namespace, name, self._output_names)
+        else:  # "expose"
+            self._require_declared(namespace, name, self._expose_names)
         # outputs/expose have no namespace object at the Python level — @define's
         # compute() only constructs Outputs(...)/Expose(...) at the return
         # statement, so a declared output/expose field is just the plain local
@@ -114,11 +116,11 @@ class _Codegen:
         """Validate an assignment target; raises on misuse. Returns nothing — the Python variable is always *name*."""
         if namespace == "inputs" or namespace == "config":
             raise TwindexCompileError(f"cannot assign to '{namespace}.{name}' — {namespace} is read-only")
-        if namespace == "outputs" and name not in self._output_names:
-            raise TwindexCompileError(f"'outputs.{name}' is not a declared output field")
-        if namespace == "expose" and name not in self._expose_names:
-            raise TwindexCompileError(f"'expose.{name}' is not a declared expose field")
-        if namespace is None and name in self._declared_names:
+        if namespace == "outputs":
+            self._require_declared(namespace, name, self._output_names)
+        elif namespace == "expose":
+            self._require_declared(namespace, name, self._expose_names)
+        elif namespace is None and name in self._declared_names:
             raise TwindexCompileError(
                 f"{name!r} collides with a declared field — use 'outputs.{name}' or 'expose.{name}' "
                 f"if that's what you mean, or rename this scratch local"
@@ -218,7 +220,9 @@ class _Codegen:
             return ast.List(
                 elts=[self._compile_expr(item, scope, bitwise=bitwise) for item in expr.items], ctx=ast.Load()
             )
-        raise TwindexCompileError(f"unsupported expression node: {expr!r}")
+        # Every ir.Expr subtype has a case above; unreachable unless a new one is
+        # added without a matching branch here.
+        raise TwindexCompileError(f"unsupported expression node: {expr!r}")  # pragma: no cover
 
     def _compile_sum_for(self, expr: ir.SumFor, scope: _Scope) -> ast.expr:
         if expr.stop <= expr.start:
@@ -306,7 +310,9 @@ class _Codegen:
             then_body = [self._compile_stmt(s, scope) for s in stmt.then] or [ast.Pass()]
             orelse_body = [self._compile_stmt(s, scope) for s in stmt.orelse] if stmt.orelse else []
             return ast.If(test=test, body=then_body, orelse=orelse_body)
-        raise TwindexCompileError(f"unsupported statement node: {stmt!r}")
+        # Every ir.Stmt subtype has a case above; unreachable unless a new one is
+        # added without a matching branch here.
+        raise TwindexCompileError(f"unsupported statement node: {stmt!r}")  # pragma: no cover
 
     # -- inner @inputs/@outputs/@expose/@config/@functions classes ------------------
 
@@ -489,7 +495,9 @@ class _Codegen:
 def _format_with_ruff(source: str) -> str:
     proc = subprocess.run(["ruff", "format", "-"], input=source, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
-        raise TwindexCompileError(f"ruff format failed on generated source:\n{proc.stderr}")
+        # codegen only ever builds syntactically valid ast trees; unreachable
+        # without a codegen bug producing malformed source.
+        raise TwindexCompileError(f"ruff format failed on generated source:\n{proc.stderr}")  # pragma: no cover
     return proc.stdout
 
 

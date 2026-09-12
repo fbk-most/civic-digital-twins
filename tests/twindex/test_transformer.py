@@ -11,7 +11,7 @@ import lark  # noqa: E402
 from civic_digital_twins.twindex import ir  # noqa: E402
 from civic_digital_twins.twindex.errors import TwindexCompileError  # noqa: E402
 from civic_digital_twins.twindex.parser import parse  # noqa: E402
-from civic_digital_twins.twindex.transformer import transform  # noqa: E402
+from civic_digital_twins.twindex.transformer import TwindexTransformer, transform  # noqa: E402
 
 
 def test_transform_produces_a_model_def():
@@ -58,6 +58,28 @@ def test_non_twindex_error_inside_transform_is_not_swallowed():
 
     with pytest.raises(lark.exceptions.VisitError):
         _BoomTransformer().transform(tree)
+
+
+def test_non_twindex_error_through_transform_is_not_misclassified(monkeypatch):
+    """transform() (not a hand-rolled subclass) still lets an unrelated exception through unwrapped.
+
+    Unlike test_non_twindex_error_inside_transform_is_not_swallowed above
+    (which calls a custom Transformer directly, bypassing our transform()
+    wrapper entirely), this exercises transform()'s own VisitError-unwrapping
+    branch for the case where the original exception is *not* a
+    TwindexCompileError — it must re-raise the VisitError as-is, not
+    misidentify the wrapped exception.
+    """
+    tree = parse(
+        "model M:\n    inputs:\n        a: Index\n    outputs:\n        b: Index\n    compute:\n        b = a * 2\n"
+    )
+
+    def _boom(self, children):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(TwindexTransformer, "number", _boom)
+    with pytest.raises(lark.exceptions.VisitError):
+        transform(tree)
 
 
 def test_unrolled_assign_loop_variable_mismatch_is_a_compile_error():

@@ -89,6 +89,54 @@ def test_outputs_and_expose_sharing_a_name_is_rejected():
         compile_source(source)
 
 
+def test_reading_an_undeclared_input_field_is_rejected():
+    """`inputs.wrong` — a typo'd or nonexistent input field — is a compile error, not a runtime AttributeError."""
+    source = _HEADER + "    compute:\n        outputs.b = inputs.wrong\n"
+    with pytest.raises(TwindexCompileError, match="not a declared input field"):
+        compile_source(source)
+
+
+def test_reading_an_undeclared_config_field_is_rejected():
+    """Same check for `config.wrong`."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        "    outputs:\n        b: Index\n"
+        '    config:\n        policy: str = "x"\n'
+        "    compute:\n"
+        "        if config.wrong == 1:\n"
+        "            outputs.b = inputs.a\n"
+        "        else:\n"
+        "            outputs.b = inputs.a\n"
+        "        end\n"
+    )
+    with pytest.raises(TwindexCompileError, match="not a declared config field"):
+        compile_source(source)
+
+
+def test_reading_an_undeclared_output_field_is_rejected():
+    """`outputs.wrong` read mid-formula (not as an assignment target) is still caught."""
+    source = _HEADER + "    compute:\n        outputs.b = outputs.wrong\n"
+    with pytest.raises(TwindexCompileError, match="not a declared output field"):
+        compile_source(source)
+
+
+def test_reading_an_undeclared_expose_field_is_rejected():
+    """Same check for reading `expose.wrong`."""
+    source = _HEADER + "    compute:\n        outputs.b = expose.wrong\n"
+    with pytest.raises(TwindexCompileError, match="not a declared expose field"):
+        compile_source(source)
+
+
+def test_output_field_never_assigned_is_rejected():
+    """A declared output that no `compute:` statement ever assigns is an incomplete-model compile error."""
+    source = (
+        "model M:\n    inputs:\n        a: Index\n    outputs:\n        b: Index\n    compute:\n        c = inputs.a\n"
+    )
+    with pytest.raises(TwindexCompileError, match="is never assigned in compute"):
+        compile_source(source)
+
+
 def test_outputs_and_inputs_sharing_a_name_is_allowed():
     """Inputs/outputs sharing a name is safe — always distinctly prefixed, no Python-level collision."""
     source = (
