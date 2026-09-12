@@ -136,6 +136,25 @@ class CallExpr(Expr):
     args: tuple[Expr, ...]
 
 
+@dataclasses.dataclass(frozen=True)
+class ListLit(Expr):
+    """``[a, b, c, ...]`` — a literal constant table, subscripted via :class:`IndexExpr` on a scratch local."""
+
+    items: tuple[Expr, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class SumReduce(Expr):
+    """``expr.sum()`` — collapses a Timeseries/Index to a scalar via its own axis reduction."""
+
+    value: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class Infinity(Expr):
+    """The ``inf`` literal."""
+
+
 # --- Statements ---------------------------------------------------------------
 
 

@@ -204,6 +204,20 @@ class _Codegen:
                 args=args,
                 keywords=[],
             )
+        if isinstance(expr, ir.SumReduce):
+            return ast.Call(
+                func=ast.Attribute(
+                    value=self._compile_expr(expr.value, scope, bitwise=bitwise), attr="sum", ctx=ast.Load()
+                ),
+                args=[],
+                keywords=[],
+            )
+        if isinstance(expr, ir.Infinity):
+            return ast.Call(func=ast.Name("float", ctx=ast.Load()), args=[ast.Constant("inf")], keywords=[])
+        if isinstance(expr, ir.ListLit):
+            return ast.List(
+                elts=[self._compile_expr(item, scope, bitwise=bitwise) for item in expr.items], ctx=ast.Load()
+            )
         raise TwindexCompileError(f"unsupported expression node: {expr!r}")
 
     def _compile_sum_for(self, expr: ir.SumFor, scope: _Scope) -> ast.expr:

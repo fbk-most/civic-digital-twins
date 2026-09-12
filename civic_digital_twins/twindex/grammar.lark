@@ -85,20 +85,29 @@ suite: stmt+
      | unary
 !mul_op: "*" | "/"
 ?unary: "-" unary                        -> neg
-      | atom
+      | postfix
+
+?postfix: atom
+        | postfix "." "sum" "(" ")"      -> sum_call
 
 ?atom: NUMBER                            -> number
      | ESCAPED_STRING                    -> string
      | "True"                            -> true_
      | "False"                           -> false_
+     | "inf"                             -> inf_
      | attr_expr
      | index_expr
      | func_call
      | sum_expr
      | piecewise_expr
      | call_expr
+     | list_expr
      | NAME                              -> name_ref
      | "(" expr ")"
+
+// A literal constant table, e.g. `[0.059, 0.012, ...]`; combine with
+// `index_expr` on a scratch local to select an element by loop variable.
+list_expr: "[" expr ("," expr)* "]"
 
 // inputs.name / config.name / outputs.name / expose.name — every declared
 // field is always read through its namespace; a bare NAME (name_ref, above)

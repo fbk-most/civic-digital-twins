@@ -110,6 +110,10 @@ class TwindexTransformer(lark.Transformer):
         """Handle the ``False`` literal."""
         return False
 
+    def inf_(self, children: list) -> ir.Expr:
+        """Handle the ``inf`` literal."""
+        return ir.Infinity()
+
     def config_decl(self, children: list) -> ir.ConfigField:
         """Handle one ``name: scalar_type = default`` declaration inside ``config:``."""
         name_tok, type_name, default = children
@@ -262,6 +266,14 @@ class TwindexTransformer(lark.Transformer):
         name_tok = children[0]
         args = children[1] if len(children) > 1 and children[1] is not None else ()
         return ir.CallExpr(name=str(name_tok), args=tuple(args))
+
+    def sum_call(self, children: list) -> ir.Expr:
+        """Handle ``expr.sum()``."""
+        return ir.SumReduce(value=children[0])
+
+    def list_expr(self, children: list) -> ir.Expr:
+        """Handle a literal constant table, e.g. ``[0.059, 0.012, ...]``."""
+        return ir.ListLit(items=tuple(children))
 
     # -- top level ------------------------------------------------------------------
 
