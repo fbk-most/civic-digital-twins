@@ -41,6 +41,10 @@ class TwindexTransformer(lark.Transformer):
         """Handle the ``Distribution`` field type alias for ``DistributionIndex``."""
         return ("Distribution", None)
 
+    def const_type(self, children: list) -> tuple[str, None]:
+        """Handle the ``Const`` field type alias for ``ConstIndex``."""
+        return ("Const", None)
+
     def field_decl(self, children: list) -> list[ir.Field]:
         """Expand one ``name1, name2: Type`` declaration into one :class:`~.ir.Field` per name."""
         *name_tokens, (type_name, size) = children
@@ -275,10 +279,64 @@ class TwindexTransformer(lark.Transformer):
         """Handle a literal constant table, e.g. ``[0.059, 0.012, ...]``."""
         return ir.ListLit(items=tuple(children))
 
+    # -- composite submodule wiring -------------------------------------------------
+
+    def group_binding(self, children: list) -> tuple[str, ir.Expr]:
+        """Handle one ``name = expr`` binding inside a submodule call's argument group."""
+        name_tok, value = children
+        return (str(name_tok), value)
+
+    def group_bindings(self, children: list) -> tuple[tuple[str, ir.Expr], ...]:
+        """Handle the comma-separated bindings inside one ``{...}`` argument group."""
+        return tuple(children)
+
+    def submodule_group(self, children: list) -> tuple[str, tuple[tuple[str, ir.Expr], ...]]:
+        """Handle one ``inputs: {...}`` / ``config: {...}`` / ``fns: {...}`` argument group."""
+        namespace_tok, bindings = children
+        return (str(namespace_tok), bindings or ())
+
+    def submodule_groups(self, children: list) -> tuple[tuple[str, tuple], ...]:
+        """Handle the comma-separated argument groups of a submodule call."""
+        return tuple(children)
+
+    def submodule_call(self, children: list) -> ir.Expr:
+        """Handle ``SubModel(inputs: {...}, config: {...}, fns: {...})``."""
+        name_tok = children[0]
+        groups = children[1] if len(children) > 1 and children[1] is not None else ()
+        seen: set[str] = set()
+        by_namespace: dict[str, tuple] = {}
+        for namespace, bindings in groups:
+            if namespace in seen:
+                raise TwindexCompileError(f"{name_tok}(...): '{namespace}:' argument group given more than once")
+            if namespace not in ("inputs", "config", "fns"):
+                raise TwindexCompileError(
+                    f"{name_tok}(...): '{namespace}:' is not a valid submodule argument group "
+                    f"(expected 'inputs', 'config', or 'fns')"
+                )
+            seen.add(namespace)
+            by_namespace[namespace] = bindings
+        return ir.SubmoduleCall(
+            model_name=str(name_tok),
+            inputs=by_namespace.get("inputs", ()),
+            config=by_namespace.get("config", ()),
+            fns=by_namespace.get("fns", ()),
+        )
+
+    def submodule_attr_expr(self, children: list) -> ir.Expr:
+        """Handle ``sub.outputs.x`` / ``sub.expose.x``, a read off a submodule instance."""
+        var_tok, namespace_tok, name_tok = children
+        namespace = str(namespace_tok)
+        if namespace not in ("outputs", "expose"):
+            raise TwindexCompileError(
+                f"'{var_tok}.{namespace}.{name_tok}' — only '.outputs.' or '.expose.' can be "
+                f"read off a submodule instance, not '.{namespace}.'"
+            )
+        return ir.SubmoduleAttr(var=str(var_tok), namespace=namespace, name=str(name_tok))
+
     # -- top level ------------------------------------------------------------------
 
-    def start(self, children: list) -> ir.ModelDef:
-        """Handle ``model NAME: block+`` — assembles the final :class:`~.ir.ModelDef`."""
+    def model_def(self, children: list) -> ir.ModelDef:
+        """Handle ``model NAME: block+`` — assembles one :class:`~.ir.ModelDef`."""
         name_tok, *blocks = children
         inputs: tuple[ir.Field, ...] = ()
         outputs: tuple[ir.Field, ...] = ()
@@ -313,8 +371,17 @@ class TwindexTransformer(lark.Transformer):
             compute=compute,
         )
 
+    def start(self, children: list) -> tuple[ir.ModelDef, ...]:
+        """Handle a whole compilation unit — one or more ``model_def``s."""
+        names_seen: set[str] = set()
+        for model in children:
+            if model.name in names_seen:
+                raise TwindexCompileError(f"model {model.name!r} is defined more than once in this compilation unit")
+            names_seen.add(model.name)
+        return tuple(children)
 
-def transform(tree: lark.Tree) -> ir.ModelDef:
+
+def transform(tree: lark.Tree) -> tuple[ir.ModelDef, ...]:
     """Run :class:`TwindexTransformer` on *tree*, unwrapping Lark's ``VisitError``.
 
     ``lark.Transformer.transform()`` wraps any exception raised inside a

@@ -24,10 +24,15 @@ __all__ = [
 
 
 def compile_source(source: str) -> str:
-    """Compile Twindex *source* (a ``.twx`` file's contents) into Python source."""
+    """Compile Twindex *source* (a ``.twx`` file's contents) into Python source.
+
+    *source* may contain more than one ``model NAME: ...`` definition; a
+    later model may reference an earlier one as a submodule (see the
+    ``compute:`` grammar), never a later one.
+    """
     tree = parse(source)
-    model = transform(tree)
-    return generate(model)
+    models = transform(tree)
+    return generate(models)
 
 
 def compile_file(src_path: str | Path, dst_path: str | Path) -> None:

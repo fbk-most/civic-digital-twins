@@ -1,0 +1,234 @@
+model BolognaInflowModel:
+
+    inputs:
+        ts_inflow, ts_starting, ts: Timeseries
+        i_p_start_time, i_p_end_time: Index
+        i_p_cost: Index[7]
+        i_p_fraction_exempted: Index
+        i_b_p50_cost: Distribution
+        i_b_p50_anticipating, i_b_p50_anticipation: Index
+        i_b_p50_postponing, i_b_p50_postponement: Index
+        i_b_starting_modified_factor: Index
+
+    outputs:
+        modified_inflow, modified_starting: Index
+        total_base_inflow, total_modified_inflow: Index
+        fraction_rigid: Index
+        modified_euro_class_split: Index[7]
+        number_paying, total_paying: Index
+        avg_cost, total_paid, total_shifted: Index
+
+    expose:
+        i_fraction_rigid_euro: Index[7]
+        i_delta_from_start, i_fraction_anticipating, i_number_anticipating: Timeseries
+        i_delta_to_end, i_fraction_postponing, i_number_postponing: Timeseries
+        i_total_anticipating, i_total_postponing: Index
+        i_delta_before_start, i_number_anticipated: Timeseries
+        i_delta_after_end, i_number_postponed, i_number_shifted: Timeseries
+        i_total_anticipated, i_total_postponed: Index
+
+    compute:
+        # per-euro-class share of the fleet (bologna_data.euro_class_split, by class 0..6)
+        euro_class_split = [0.059, 0.012, 0.034, 0.054, 0.198, 0.176, 0.467]
+
+        # ln(0.5), the exponent base for half-life decay
+        ln_half = -0.6931471805599453
+
+        # seconds in one hour, used to convert a time delta to hours
+        one_hour = 3600.0
+
+        # ln(2), used to convert a half-life 50% threshold to a decay rate
+        ln2 = 0.6931471805599453
+
+        outputs.avg_cost = sum(inputs.i_p_cost[e] * euro_class_split[e] for e in 0..7)
+
+        expose.i_fraction_rigid_euro[e] = (1 - inputs.i_p_fraction_exempted)
+            * exp(inputs.i_p_cost[e] / inputs.i_b_p50_cost * ln_half) for e in 0..7
+
+        outputs.fraction_rigid = sum(expose.i_fraction_rigid_euro[e] * euro_class_split[e] for e in 0..7)
+
+        outputs.modified_euro_class_split[e] = euro_class_split[e]
+            * (inputs.i_p_fraction_exempted + expose.i_fraction_rigid_euro[e])
+            / (inputs.i_p_fraction_exempted + outputs.fraction_rigid) for e in 0..7
+
+        expose.i_delta_from_start = piecewise(
+            (inputs.ts - inputs.i_p_start_time) / one_hour if inputs.ts >= inputs.i_p_start_time,
+            inf otherwise)
+
+        expose.i_fraction_anticipating = exp(expose.i_delta_from_start / inputs.i_b_p50_anticipating * ln_half)
+            * (1 - inputs.i_p_fraction_exempted - outputs.fraction_rigid)
+
+        expose.i_number_anticipating = expose.i_fraction_anticipating * inputs.ts_inflow
+
+        expose.i_delta_to_end = piecewise(
+            (inputs.i_p_end_time - inputs.ts) / one_hour if inputs.ts <= inputs.i_p_end_time,
+            inf otherwise)
+
+        expose.i_fraction_postponing = exp(expose.i_delta_to_end / inputs.i_b_p50_postponing * ln_half)
+            * (1 - inputs.i_p_fraction_exempted - outputs.fraction_rigid)
+
+        expose.i_number_postponing = expose.i_fraction_postponing * inputs.ts_inflow
+
+        expose.i_total_anticipating = expose.i_number_anticipating.sum()
+        expose.i_total_postponing = expose.i_number_postponing.sum()
+
+        expose.i_delta_before_start = piecewise(
+            (inputs.i_p_start_time - inputs.ts) / one_hour if inputs.ts < inputs.i_p_start_time,
+            inf otherwise)
+
+        expose.i_number_anticipated = exp(expose.i_delta_before_start / inputs.i_b_p50_anticipation * ln_half)
+            / inputs.i_b_p50_anticipation * ln2 / 12 * expose.i_total_anticipating
+
+        expose.i_delta_after_end = piecewise(
+            (inputs.ts - inputs.i_p_end_time) / one_hour if inputs.ts > inputs.i_p_end_time,
+            inf otherwise)
+
+        expose.i_number_postponed = exp(expose.i_delta_after_end / inputs.i_b_p50_postponement * ln_half)
+            / inputs.i_b_p50_postponement * ln2 / 12 * expose.i_total_postponing
+
+        expose.i_number_shifted = expose.i_number_anticipated + expose.i_number_postponed
+
+        outputs.modified_inflow = piecewise(
+            (inputs.i_p_fraction_exempted + outputs.fraction_rigid) * inputs.ts_inflow
+                if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
+            inputs.ts_inflow + expose.i_number_shifted otherwise)
+
+        outputs.total_base_inflow = inputs.ts_inflow.sum()
+        outputs.total_modified_inflow = outputs.modified_inflow.sum()
+
+        outputs.number_paying = piecewise(
+            outputs.fraction_rigid * inputs.ts_inflow
+                if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
+            0 otherwise)
+
+        outputs.total_paying = outputs.number_paying.sum()
+
+        outputs.modified_starting = inputs.ts_starting
+            + outputs.modified_inflow * (inputs.i_b_starting_modified_factor - 1)
+
+        expose.i_total_anticipated = expose.i_number_anticipated.sum()
+        expose.i_total_postponed = expose.i_number_postponed.sum()
+        outputs.total_shifted = expose.i_total_anticipated + expose.i_total_postponed
+
+        outputs.total_paid = outputs.total_paying * outputs.avg_cost
+
+model BolognaTrafficModel:
+
+    inputs:
+        ts_inflow, ts_starting: Timeseries
+        modified_inflow, modified_starting: Index
+
+    outputs:
+        traffic, modified_traffic: Timeseries
+        total_modified_traffic: Index
+        inflow_ratio, starting_ratio, traffic_ratio: Index
+
+    functions:
+        ts_solve
+
+    compute:
+        outputs.traffic = call ts_solve(inputs.ts_inflow + inputs.ts_starting)
+        outputs.modified_traffic = call ts_solve(inputs.modified_inflow + inputs.modified_starting)
+        outputs.total_modified_traffic = outputs.modified_traffic.sum()
+        outputs.inflow_ratio = inputs.ts_inflow / inputs.modified_inflow
+        outputs.starting_ratio = inputs.ts_starting / inputs.modified_starting
+        outputs.traffic_ratio = outputs.traffic / outputs.modified_traffic
+
+model BolognaEmissionsModel:
+
+    inputs:
+        ts: Timeseries
+        i_p_start_time, i_p_end_time: Index
+        traffic, modified_traffic: Timeseries
+        modified_euro_class_split: Index[7]
+
+    outputs:
+        average_emissions: Index
+        emissions: Timeseries
+        modified_emissions: Index
+        total_emissions, total_modified_emissions: Index
+
+    compute:
+        # per-euro-class share of the fleet (bologna_data.euro_class_split, by class 0..6)
+        euro_class_split = [0.059, 0.012, 0.034, 0.054, 0.198, 0.176, 0.467]
+
+        # NOx grams per vehicle per km, by euro class 0..6 (bologna_data.euro_class_emission)
+        euro_class_emission = [0.210584391986267347, 0.2174573179869368, 0.24014520073869067,
+            0.24723923486567853, 0.1355550834386541, 0.09955851060544411, 0.06824599009858062]
+
+        outputs.average_emissions: Const = sum(euro_class_emission[e] * euro_class_split[e] for e in 0..7)
+
+        i_modified_average_emissions = sum(
+            euro_class_emission[e] * inputs.modified_euro_class_split[e] for e in 0..7)
+
+        outputs.emissions = 2.5 * outputs.average_emissions * inputs.traffic
+
+        outputs.modified_emissions = piecewise(
+            2.5 * i_modified_average_emissions * inputs.modified_traffic
+                if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
+            2.5 * outputs.average_emissions * inputs.modified_traffic otherwise)
+
+        outputs.total_emissions = outputs.emissions.sum()
+        outputs.total_modified_emissions = outputs.modified_emissions.sum()
+
+
+model BolognaComposite:
+
+    inputs:
+        ts, ts_inflow, ts_starting: Timeseries
+        i_p_start_time, i_p_end_time: Index
+        i_p_cost: Index[7]
+        i_p_fraction_exempted: Index
+        i_b_p50_cost: Distribution
+        i_b_p50_anticipating, i_b_p50_anticipation: Index
+        i_b_p50_postponing, i_b_p50_postponement: Index
+        i_b_starting_modified_factor: Index
+
+    outputs:
+        total_base_inflow, total_modified_inflow: Index
+        total_shifted, total_paying: Index
+        avg_cost, total_paid: Index
+        total_emissions, total_modified_emissions: Index
+
+    expose:
+        ts_inflow, traffic, modified_traffic, emissions: Timeseries
+        modified_inflow, modified_emissions: Index
+
+    functions:
+        ts_solve
+
+    compute:
+        inflow = BolognaInflowModel(inputs: {
+            ts_inflow = inputs.ts_inflow, ts_starting = inputs.ts_starting, ts = inputs.ts,
+            i_p_start_time = inputs.i_p_start_time, i_p_end_time = inputs.i_p_end_time,
+            i_p_cost = inputs.i_p_cost, i_p_fraction_exempted = inputs.i_p_fraction_exempted,
+            i_b_p50_cost = inputs.i_b_p50_cost, i_b_p50_anticipating = inputs.i_b_p50_anticipating,
+            i_b_p50_anticipation = inputs.i_b_p50_anticipation, i_b_p50_postponing = inputs.i_b_p50_postponing,
+            i_b_p50_postponement = inputs.i_b_p50_postponement,
+            i_b_starting_modified_factor = inputs.i_b_starting_modified_factor})
+
+        traffic_model = BolognaTrafficModel(inputs: {
+            ts_inflow = inputs.ts_inflow, ts_starting = inputs.ts_starting,
+            modified_inflow = inflow.outputs.modified_inflow, modified_starting = inflow.outputs.modified_starting},
+            fns: {ts_solve = fns.ts_solve})
+
+        emissions_model = BolognaEmissionsModel(inputs: {
+            ts = inputs.ts, i_p_start_time = inputs.i_p_start_time, i_p_end_time = inputs.i_p_end_time,
+            traffic = traffic_model.outputs.traffic, modified_traffic = traffic_model.outputs.modified_traffic,
+            modified_euro_class_split = inflow.outputs.modified_euro_class_split})
+
+        outputs.total_base_inflow = inflow.outputs.total_base_inflow
+        outputs.total_modified_inflow = inflow.outputs.total_modified_inflow
+        outputs.total_shifted = inflow.outputs.total_shifted
+        outputs.total_paying = inflow.outputs.total_paying
+        outputs.avg_cost = inflow.outputs.avg_cost
+        outputs.total_paid = inflow.outputs.total_paid
+        outputs.total_emissions = emissions_model.outputs.total_emissions
+        outputs.total_modified_emissions = emissions_model.outputs.total_modified_emissions
+
+        expose.ts_inflow = inputs.ts_inflow
+        expose.modified_inflow = inflow.outputs.modified_inflow
+        expose.traffic = traffic_model.outputs.traffic
+        expose.modified_traffic = traffic_model.outputs.modified_traffic
+        expose.emissions = emissions_model.outputs.emissions
+        expose.modified_emissions = emissions_model.outputs.modified_emissions

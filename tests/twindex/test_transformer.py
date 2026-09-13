@@ -15,13 +15,35 @@ from civic_digital_twins.twindex.transformer import TwindexTransformer, transfor
 
 
 def test_transform_produces_a_model_def():
-    """A well-formed model transforms into an ir.ModelDef with the right name."""
+    """A well-formed model transforms into a one-element tuple of ir.ModelDef."""
     tree = parse(
         "model M:\n    inputs:\n        a: Index\n    outputs:\n        b: Index\n    compute:\n        b = a\n"
     )
-    model = transform(tree)
-    assert isinstance(model, ir.ModelDef)
-    assert model.name == "M"
+    models = transform(tree)
+    assert len(models) == 1
+    assert isinstance(models[0], ir.ModelDef)
+    assert models[0].name == "M"
+
+
+def test_transform_produces_one_model_def_per_model_in_the_compilation_unit():
+    """Multiple `model NAME: ...` definitions in one source transform into one ModelDef each, in order."""
+    tree = parse(
+        "model A:\n    inputs:\n        a: Index\n    outputs:\n        b: Index\n    compute:\n        b = a\n"
+        "model B:\n    inputs:\n        a: Index\n    outputs:\n        b: Index\n    compute:\n        b = a\n"
+    )
+    models = transform(tree)
+    assert [m.name for m in models] == ["A", "B"]
+
+
+def test_duplicate_model_name_in_one_compilation_unit_is_a_compile_error():
+    """Two `model X: ...` definitions with the same name in one source is a compile error."""
+    source = (
+        "model M:\n    inputs:\n        a: Index\n    outputs:\n        b: Index\n    compute:\n        b = a\n"
+        "model M:\n    inputs:\n        a: Index\n    outputs:\n        b: Index\n    compute:\n        b = a\n"
+    )
+    tree = parse(source)
+    with pytest.raises(TwindexCompileError, match="defined more than once"):
+        transform(tree)
 
 
 def test_duplicate_block_is_a_compile_error_not_a_visit_error():

@@ -137,6 +137,25 @@ class CallExpr(Expr):
 
 
 @dataclasses.dataclass(frozen=True)
+class SubmoduleCall(Expr):
+    """``SubModel(inputs: {...}, config: {...}, fns: {...})`` — construct a submodule instance."""
+
+    model_name: str
+    inputs: tuple[tuple[str, Expr], ...] = ()
+    config: tuple[tuple[str, Expr], ...] = ()
+    fns: tuple[tuple[str, Expr], ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class SubmoduleAttr(Expr):
+    """``sub.outputs.x`` / ``sub.expose.x`` — read a field off a submodule instance."""
+
+    var: str
+    namespace: str  # "outputs" | "expose"
+    name: str
+
+
+@dataclasses.dataclass(frozen=True)
 class ListLit(Expr):
     """``[a, b, c, ...]`` — a literal constant table, subscripted via :class:`IndexExpr` on a scratch local."""
 

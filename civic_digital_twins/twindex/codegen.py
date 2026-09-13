@@ -10,9 +10,14 @@ import subprocess
 from . import ir
 from .errors import TwindexCompileError
 
-_TYPE_CTOR = {"Index": "Index", "Timeseries": "TimeseriesIndex", "Distribution": "DistributionIndex"}
+_TYPE_CTOR = {
+    "Index": "Index",
+    "Timeseries": "TimeseriesIndex",
+    "Distribution": "DistributionIndex",
+    "Const": "ConstIndex",
+}
 _SCALAR_ANNOTATION = {"str": "str", "float": "float", "int": "int", "bool": "bool"}
-_NAMESPACE_LABEL = {"inputs": "input", "config": "config", "outputs": "output", "expose": "expose"}
+_NAMESPACE_LABEL = {"inputs": "input", "config": "config", "outputs": "output", "expose": "expose", "fns": "function"}
 _BIN_OPS: dict[str, ast.operator] = {"+": ast.Add(), "-": ast.Sub(), "*": ast.Mult(), "/": ast.Div()}
 _CMP_OPS: dict[str, ast.cmpop] = {
     "==": ast.Eq(),
@@ -39,23 +44,26 @@ class _Scope:
         local_names: set[str],
         loop_vars: frozenset[str] = frozenset(),
         loop_bindings: dict[str, int] | None = None,
+        submodule_types: dict[str, str] | None = None,
     ) -> None:
         self.local_names = local_names  # shared, mutated as compute() statements are compiled in order
         self.loop_vars = loop_vars
         self.loop_bindings = loop_bindings or {}
+        self.submodule_types = submodule_types if submodule_types is not None else {}  # var name -> model name
 
     def with_loop_var(self, var: str) -> "_Scope":
-        return _Scope(self.local_names, self.loop_vars | {var}, self.loop_bindings)
+        return _Scope(self.local_names, self.loop_vars | {var}, self.loop_bindings, self.submodule_types)
 
     def with_binding(self, var: str, value: int) -> "_Scope":
         bindings = dict(self.loop_bindings)
         bindings[var] = value
-        return _Scope(self.local_names, self.loop_vars, bindings)
+        return _Scope(self.local_names, self.loop_vars, bindings, self.submodule_types)
 
 
 class _Codegen:
-    def __init__(self, model: ir.ModelDef) -> None:
+    def __init__(self, model: ir.ModelDef, known_models: dict[str, ir.ModelDef]) -> None:
         self.model = model
+        self.known_models = known_models  # models defined earlier in this compilation unit (submodule_call targets)
         self._needs_graph = False
         self._used_ctors: set[str] = set()
         self._field_type = {f.name: f for f in (*model.outputs, *model.expose)}
@@ -63,6 +71,7 @@ class _Codegen:
         self._config_names = {f.name for f in model.config}
         self._output_names = {f.name for f in model.outputs}
         self._expose_names = {f.name for f in model.expose}
+        self._function_names = set(model.functions)
         overlap = self._output_names & self._expose_names
         if overlap:
             raise TwindexCompileError(
@@ -70,6 +79,10 @@ class _Codegen:
                 f"a single computed value can only be one or the other"
             )
         self._declared_names = self._input_names | self._config_names | self._output_names | self._expose_names
+
+    @property
+    def needs_graph(self) -> bool:
+        return self._needs_graph
 
     # -- name resolution ------------------------------------------------------
 
@@ -92,13 +105,16 @@ class _Codegen:
             raise TwindexCompileError(f"'{namespace}.{name}' is not a declared {_NAMESPACE_LABEL[namespace]} field")
 
     def _resolve_attr(self, namespace: str, name: str, scope: _Scope) -> ast.expr:
-        """Resolve a namespace-qualified read (``inputs.x`` / ``config.x`` / ``outputs.x`` / ``expose.x``)."""
+        """Resolve a namespace-qualified read: ``inputs.x``/``config.x``/``outputs.x``/``expose.x``/``fns.x``."""
         if namespace == "inputs":
             self._require_declared(namespace, name, self._input_names)
             return ast.Attribute(value=ast.Name("inputs", ctx=ast.Load()), attr=name, ctx=ast.Load())
         if namespace == "config":
             self._require_declared(namespace, name, self._config_names)
             return ast.Attribute(value=ast.Name("config", ctx=ast.Load()), attr=name, ctx=ast.Load())
+        if namespace == "fns":
+            self._require_declared(namespace, name, self._function_names)
+            return ast.Attribute(value=ast.Name("fns", ctx=ast.Load()), attr=name, ctx=ast.Load())
         if namespace == "outputs":
             self._require_declared(namespace, name, self._output_names)
         else:  # "expose"
@@ -114,7 +130,7 @@ class _Codegen:
 
     def _resolve_assign_target(self, namespace: str | None, name: str) -> None:
         """Validate an assignment target; raises on misuse. Returns nothing — the Python variable is always *name*."""
-        if namespace == "inputs" or namespace == "config":
+        if namespace in ("inputs", "config", "fns"):
             raise TwindexCompileError(f"cannot assign to '{namespace}.{name}' — {namespace} is read-only")
         if namespace == "outputs":
             self._require_declared(namespace, name, self._output_names)
@@ -220,6 +236,10 @@ class _Codegen:
             return ast.List(
                 elts=[self._compile_expr(item, scope, bitwise=bitwise) for item in expr.items], ctx=ast.Load()
             )
+        if isinstance(expr, ir.SubmoduleCall):
+            return self._compile_submodule_call(expr, scope)
+        if isinstance(expr, ir.SubmoduleAttr):
+            return self._resolve_submodule_attr(expr, scope)
         # Every ir.Expr subtype has a case above; unreachable unless a new one is
         # added without a matching branch here.
         raise TwindexCompileError(f"unsupported expression node: {expr!r}")  # pragma: no cover
@@ -252,6 +272,93 @@ class _Codegen:
             keywords=[],
         )
 
+    # -- composite submodule wiring -------------------------------------------------
+
+    def _check_submodule_group(
+        self, group: str, model_name: str, provided: set[str], declared: set[str], *, required: bool
+    ) -> None:
+        extra = sorted(provided - declared)
+        if extra:
+            raise TwindexCompileError(f"{model_name}({group}: {{...}}) does not declare field(s) {extra}")
+        if required:
+            missing = sorted(declared - provided)
+            if missing:
+                raise TwindexCompileError(f"{model_name}({group}: {{...}}) is missing required field(s) {missing}")
+
+    def _compile_submodule_group_call(
+        self, target_name: str, class_attr: str, bindings: tuple[tuple[str, ir.Expr], ...], scope: _Scope
+    ) -> ast.expr:
+        return ast.Call(
+            func=ast.Attribute(value=ast.Name(target_name, ctx=ast.Load()), attr=class_attr, ctx=ast.Load()),
+            args=[],
+            keywords=[ast.keyword(arg=name, value=self._compile_expr(value, scope)) for name, value in bindings],
+        )
+
+    def _compile_submodule_call(self, expr: ir.SubmoduleCall, scope: _Scope) -> ast.expr:
+        """Compile ``SubModel(inputs: {...}, config: {...}, fns: {...})``, validated against *target*'s own shape."""
+        target = self.known_models.get(expr.model_name)
+        if target is None:
+            raise TwindexCompileError(
+                f"model {expr.model_name!r} is not defined — a submodule must be defined earlier "
+                f"in the same file (or compilation unit), never later"
+            )
+        keywords = []
+
+        self._check_submodule_group(
+            "inputs", expr.model_name, {n for n, _ in expr.inputs}, {f.name for f in target.inputs}, required=True
+        )
+        keywords.append(
+            ast.keyword(
+                arg="inputs", value=self._compile_submodule_group_call(expr.model_name, "Inputs", expr.inputs, scope)
+            )
+        )
+
+        if expr.config and not target.config:
+            raise TwindexCompileError(f"model {expr.model_name!r} does not declare a config: block")
+        if target.config:
+            self._check_submodule_group(
+                "config", expr.model_name, {n for n, _ in expr.config}, {f.name for f in target.config}, required=False
+            )
+            keywords.append(
+                ast.keyword(
+                    arg="config",
+                    value=self._compile_submodule_group_call(expr.model_name, "Config", expr.config, scope),
+                )
+            )
+
+        if expr.fns and not target.functions:
+            raise TwindexCompileError(f"model {expr.model_name!r} does not declare a functions: block")
+        if target.functions:
+            self._check_submodule_group(
+                "fns", expr.model_name, {n for n, _ in expr.fns}, set(target.functions), required=True
+            )
+            keywords.append(
+                ast.keyword(
+                    arg="fns", value=self._compile_submodule_group_call(expr.model_name, "Functions", expr.fns, scope)
+                )
+            )
+
+        return ast.Call(func=ast.Name(expr.model_name, ctx=ast.Load()), args=[], keywords=keywords)
+
+    def _resolve_submodule_attr(self, expr: ir.SubmoduleAttr, scope: _Scope) -> ast.expr:
+        """Resolve ``sub.outputs.x`` / ``sub.expose.x``, validated against the submodule's declared shape."""
+        target_name = scope.submodule_types.get(expr.var)
+        if target_name is None:
+            raise TwindexCompileError(f"{expr.var!r} is not a submodule instance")
+        target = self.known_models[target_name]
+        fields = target.outputs if expr.namespace == "outputs" else target.expose
+        declared = {f.name for f in fields}
+        if expr.name not in declared:
+            label = _NAMESPACE_LABEL[expr.namespace]
+            raise TwindexCompileError(
+                f"'{expr.var}.{expr.namespace}.{expr.name}' is not a declared {label} field of {target_name}"
+            )
+        return ast.Attribute(
+            value=ast.Attribute(value=ast.Name(expr.var, ctx=ast.Load()), attr=expr.namespace, ctx=ast.Load()),
+            attr=expr.name,
+            ctx=ast.Load(),
+        )
+
     # -- compute() statements --------------------------------------------------------
 
     def _wrap_ctor_for(self, name: str, inline_type: str | None) -> str | None:
@@ -266,6 +373,8 @@ class _Codegen:
         if isinstance(stmt, ir.Assign):
             self._resolve_assign_target(stmt.namespace, stmt.name)
             value_ast = self._compile_expr(stmt.value, scope)
+            if isinstance(stmt.value, ir.SubmoduleCall):
+                scope.submodule_types[stmt.name] = stmt.value.model_name
             ctor = self._wrap_ctor_for(stmt.name, stmt.type)
             if ctor is not None:
                 self._used_ctors.add(ctor)
@@ -438,7 +547,7 @@ class _Codegen:
 
     # -- top level ------------------------------------------------------------------
 
-    def build_module(self) -> ast.Module:
+    def build_classdef(self) -> ast.ClassDef:
         model = self.model
         class_body: list[ast.stmt] = [self._field_classdef("Inputs", "inputs", model.inputs)]
         class_body.append(self._field_classdef("Outputs", "outputs", model.outputs))
@@ -450,7 +559,7 @@ class _Codegen:
             class_body.append(self._functions_classdef())
         class_body.append(self._compute_funcdef())  # populates self._used_ctors/self._needs_graph
 
-        model_classdef = ast.ClassDef(
+        return ast.ClassDef(
             name=model.name,
             bases=[ast.Name("Model", ctx=ast.Load())],
             keywords=[],
@@ -461,35 +570,22 @@ class _Codegen:
             type_params=[],
         )
 
-        dt_model_names = {"Model", "define", "inputs", "outputs", *sorted(self._used_ctors)}
+    def dt_model_import_names(self) -> set[str]:
+        """Names to import from ``civic_digital_twins.dt_model`` for this model's class body.
+
+        Call only after :meth:`build_classdef` — relies on ``self._used_ctors``,
+        populated as a side effect of compiling ``compute()``.
+        """
+        model = self.model
+        names = {"Model", "define", "inputs", "outputs", *sorted(self._used_ctors)}
         if model.expose:
-            dt_model_names.add("expose")
+            names.add("expose")
         if model.config:
-            dt_model_names.add("config")
+            names.add("config")
         if model.functions:
-            dt_model_names.add("functions")
-            dt_model_names.add("Functor")
-
-        module_body: list[ast.stmt] = [
-            ast.ImportFrom(
-                module="civic_digital_twins.dt_model",
-                names=[ast.alias(name=n, asname=None) for n in sorted(dt_model_names)],
-                level=0,
-            )
-        ]
-        if self._needs_graph:
-            module_body.append(
-                ast.ImportFrom(
-                    module="civic_digital_twins.dt_model.engine.frontend",
-                    names=[ast.alias(name="graph", asname=None)],
-                    level=0,
-                )
-            )
-        module_body.append(model_classdef)
-
-        module = ast.Module(body=module_body, type_ignores=[])
-        ast.fix_missing_locations(module)
-        return module
+            names.add("functions")
+            names.add("Functor")
+        return names
 
 
 def _format_with_ruff(source: str) -> str:
@@ -501,7 +597,42 @@ def _format_with_ruff(source: str) -> str:
     return proc.stdout
 
 
-def generate(model: ir.ModelDef) -> str:
-    """Compile a :class:`~.ir.ModelDef` into ``ruff format``-ted Python source."""
-    module = _Codegen(model).build_module()
+def generate(models: tuple[ir.ModelDef, ...]) -> str:
+    """Compile a compilation unit's :class:`~.ir.ModelDef` objects into one ``ruff format``-ted Python module.
+
+    Models compile in order, each seeing only the ones defined earlier —
+    the same file (or list of files) is the whole compilation unit, so a
+    submodule reference (``SubModel(...)`` in ``compute:``) resolves to an
+    ordinary same-module class reference, no import needed.
+    """
+    known_models: dict[str, ir.ModelDef] = {}
+    class_defs: list[ast.stmt] = []
+    dt_model_names: set[str] = set()
+    needs_graph = False
+    for model in models:
+        codegen = _Codegen(model, known_models)
+        class_defs.append(codegen.build_classdef())
+        dt_model_names |= codegen.dt_model_import_names()
+        needs_graph = needs_graph or codegen.needs_graph
+        known_models[model.name] = model
+
+    module_body: list[ast.stmt] = [
+        ast.ImportFrom(
+            module="civic_digital_twins.dt_model",
+            names=[ast.alias(name=n, asname=None) for n in sorted(dt_model_names)],
+            level=0,
+        )
+    ]
+    if needs_graph:
+        module_body.append(
+            ast.ImportFrom(
+                module="civic_digital_twins.dt_model.engine.frontend",
+                names=[ast.alias(name="graph", asname=None)],
+                level=0,
+            )
+        )
+    module_body.extend(class_defs)
+
+    module = ast.Module(body=module_body, type_ignores=[])
+    ast.fix_missing_locations(module)
     return _format_with_ruff(ast.unparse(module))

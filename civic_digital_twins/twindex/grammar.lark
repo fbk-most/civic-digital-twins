@@ -17,7 +17,12 @@
 // list" from one token of lookahead. Every real model declares fields
 // before computing from them anyway.
 
-start: "model" NAME ":" block* compute_block
+// A compilation unit is one or more model definitions; a model may
+// reference an earlier model in the same unit (see submodule_call below),
+// never a later one — single-pass, no forward references.
+start: model_def+
+
+model_def: "model" NAME ":" block* compute_block
 
 ?block: inputs_block
       | outputs_block
@@ -37,6 +42,7 @@ field_decl: NAME ("," NAME)* ":" field_type
            | "Index" -> index_type
            | "Timeseries" -> timeseries_type
            | "Distribution" -> distribution_type
+           | "Const" -> const_type
 
 func_decl: NAME ("," NAME)*
 
@@ -102,6 +108,8 @@ suite: stmt+
      | piecewise_expr
      | call_expr
      | list_expr
+     | submodule_call
+     | submodule_attr_expr
      | NAME                              -> name_ref
      | "(" expr ")"
 
@@ -109,11 +117,32 @@ suite: stmt+
 // `index_expr` on a scratch local to select an element by loop variable.
 list_expr: "[" expr ("," expr)* "]"
 
-// inputs.name / config.name / outputs.name / expose.name — every declared
-// field is always read through its namespace; a bare NAME (name_ref, above)
-// is always a scratch local with no contractual meaning.
+// inputs.name / config.name / outputs.name / expose.name / fns.name — every
+// declared field (and, for fns, the current model's own required functions)
+// is always read through its namespace; a bare NAME (name_ref, above) is
+// always a scratch local with no contractual meaning.
 attr_expr: NAMESPACE "." NAME
-NAMESPACE.2: "inputs" | "config" | "outputs" | "expose"
+NAMESPACE.2: "inputs" | "config" | "outputs" | "expose" | "fns"
+
+// SubModel(inputs: {x = inputs.x}, config: {...}, fns: {...}) — construct a
+// submodule instance. The group label uses ":" (matching every other
+// block-opening colon in this grammar); a binding inside the group uses
+// "=" (matching a keyword argument), keeping the two roles visually
+// distinct. Only inputs/config/fns groups are legal (a compile-time check
+// downstream, not a grammar restriction, since NAMESPACE also matches
+// outputs/expose — same "grammar accepts a superset, semantic layer gives
+// the clearer error" approach used for inputs./config. writes).
+submodule_call: NAME "(" [submodule_groups] ")"
+submodule_groups: submodule_group ("," submodule_group)*
+submodule_group: NAMESPACE ":" "{" [group_bindings] "}"
+group_bindings: group_binding ("," group_binding)*
+group_binding: NAME "=" expr
+
+// sub.outputs.x / sub.expose.x — read a field off a submodule instance.
+// Unambiguous despite NAMESPACE being reserved elsewhere: a bare NAME is
+// never otherwise followed by ".", so this is a new, distinct continuation,
+// not a conflict with attr_expr (which never has a NAME before NAMESPACE).
+submodule_attr_expr: NAME "." NAMESPACE "." NAME
 
 index_expr: [NAMESPACE "."] NAME "[" index_key "]"
 ?index_key: NAME -> index_var

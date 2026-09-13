@@ -11,13 +11,14 @@ caught here.
 
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 from mobility_bologna.bologna_data import vehicle_inflow, vehicle_starting
-from mobility_bologna.bologna_model import InflowModel, TrafficModel, _ts_solve
+from mobility_bologna.bologna_model import BolognaModel, InflowModel, TrafficModel, _ts_solve
 
 pytest.importorskip("lark")
 
@@ -178,3 +179,84 @@ def test_inflow_model_matches_the_real_bologna_model() -> None:
         [generated_result[idx] for idx in generated.expose.i_fraction_rigid_euro],
         [real_result[idx] for idx in real.expose.i_fraction_rigid_euro],
     )
+
+
+# ---------------------------------------------------------------------------
+# bologna_composite.twx vs. the real BolognaModel
+# ---------------------------------------------------------------------------
+
+# The real BolognaModel builds `ts`/`ts_inflow`/`ts_starting` inside its own
+# compute() from a pandas date range and the raw bologna_data arrays — date
+# arithmetic Twindex has no expressions for, and arrays far too large to
+# inline as literals. bologna_composite.twx instead declares them as
+# ordinary Const-wrapped inputs (a model-designer choice Twindex already
+# supports for external data); this test builds the identical values the
+# real class would have built internally and feeds them to both sides, so
+# the comparison still checks the wiring/formulas, not this one gap.
+_COMPOSITE_OUTPUTS = (
+    "total_base_inflow",
+    "total_modified_inflow",
+    "total_shifted",
+    "total_paying",
+    "avg_cost",
+    "total_paid",
+    "total_emissions",
+    "total_modified_emissions",
+)
+_COMPOSITE_EXPOSE = ("ts_inflow", "modified_inflow", "traffic", "modified_traffic", "emissions", "modified_emissions")
+
+
+def test_bologna_composite_matches_the_real_bologna_model() -> None:
+    """Twindex's multi-model files and SubModel(...) wiring reproduce BolognaModel's InflowModel->Traffic->Emissions."""
+    generated_source = compile_source((_FIXTURES / "bologna_composite.twx").read_text())
+    GeneratedComposite = _exec_module(generated_source)["BolognaComposite"]
+
+    ts = TimeseriesIndex(
+        "time range",
+        np.array(
+            [
+                (t - pd.Timestamp("00:00:00")).total_seconds()
+                for t in pd.date_range(start="00:00:00", periods=12 * 24, freq="5min")
+            ]
+        ),
+    )
+    ts_inflow = TimeseriesIndex("inflow", vehicle_inflow)
+    ts_starting = TimeseriesIndex("starting", vehicle_starting)
+    functor = NumpyBackend.adapt(_ts_solve)
+
+    # Same concrete-value substitution for i_b_p50_cost as the leaf-model
+    # acceptance tests above: a real DistributionIndex needs an ensemble to
+    # evaluate, which is beside the point of a codegen-fidelity check.
+    real_inputs = dataclasses.replace(BolognaModel.default_inputs(), i_b_p50_cost=Index("cost 50% threshold", 5.5))
+
+    generated = GeneratedComposite(
+        inputs=GeneratedComposite.Inputs(
+            ts=ts,
+            ts_inflow=ts_inflow,
+            ts_starting=ts_starting,
+            i_p_start_time=real_inputs.i_p_start_time,
+            i_p_end_time=real_inputs.i_p_end_time,
+            i_p_cost=real_inputs.i_p_cost,
+            i_p_fraction_exempted=real_inputs.i_p_fraction_exempted,
+            i_b_p50_cost=real_inputs.i_b_p50_cost,
+            i_b_p50_anticipating=real_inputs.i_b_p50_anticipating,
+            i_b_p50_anticipation=real_inputs.i_b_p50_anticipation,
+            i_b_p50_postponing=real_inputs.i_b_p50_postponing,
+            i_b_p50_postponement=real_inputs.i_b_p50_postponement,
+            i_b_starting_modified_factor=real_inputs.i_b_starting_modified_factor,
+        ),
+        fns=GeneratedComposite.Functions(ts_solve=functor),
+    )
+    real = BolognaModel(inputs=real_inputs, fns=BolognaModel.Functions(ts_solve=functor))
+
+    generated_result = Evaluation(Scenario(generated)).evaluate(functions={"ts_solve": functor})
+    real_result = Evaluation(Scenario(real)).evaluate(functions={"ts_solve": functor})
+
+    for field in _COMPOSITE_OUTPUTS:
+        np.testing.assert_allclose(
+            generated_result[getattr(generated.outputs, field)], real_result[getattr(real.outputs, field)]
+        )
+    for field in _COMPOSITE_EXPOSE:
+        np.testing.assert_allclose(
+            generated_result[getattr(generated.expose, field)], real_result[getattr(real.expose, field)]
+        )
