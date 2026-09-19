@@ -41,6 +41,10 @@ class TwindexTransformer(lark.Transformer):
         """Handle the ``Distribution`` field type alias for ``DistributionIndex``."""
         return ("Distribution", None)
 
+    def categorical_type(self, children: list) -> tuple[str, None]:
+        """Handle the ``Categorical`` field type alias for ``CategoricalIndex``."""
+        return ("Categorical", None)
+
     def const_type(self, children: list) -> tuple[str, None]:
         """Handle the ``Const`` field type alias for ``ConstIndex``."""
         return ("Const", None)

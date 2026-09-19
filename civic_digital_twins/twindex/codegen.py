@@ -14,6 +14,7 @@ _TYPE_CTOR = {
     "Index": "Index",
     "Timeseries": "TimeseriesIndex",
     "Distribution": "DistributionIndex",
+    "Categorical": "CategoricalIndex",
     "Const": "ConstIndex",
     "ConstTimeseries": "ConstTimeseriesIndex",
 }
