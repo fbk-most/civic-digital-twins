@@ -82,6 +82,27 @@ def test_fns_forwarded_from_composite_to_submodule():
     assert result[m.outputs.y] == 40.0
 
 
+def test_const_timeseries_output_avoids_orphaned_placeholder_when_composed():
+    """A submodule output built from a pure literal array needs ConstTimeseries, not Timeseries, to compose."""
+    source = (
+        "model Sub:\n"
+        "    inputs:\n        x: Index\n"
+        "    outputs:\n        c: ConstTimeseries\n"
+        "    compute:\n        outputs.c = [1.0, 2.0, 3.0]\n"
+        "model Composite:\n"
+        "    inputs:\n        x: Index\n"
+        "    outputs:\n        total: Index\n"
+        "    compute:\n"
+        "        sub = Sub(inputs: {x = inputs.x})\n"
+        "        outputs.total = sub.outputs.c.sum()\n"
+    )
+    namespace = _exec_module(compile_source(source))
+    Composite = namespace["Composite"]
+    m = Composite(inputs=Composite.Inputs(x=Index("x", 1.0)))
+    result = Evaluation(Scenario(m)).evaluate()
+    assert result[m.outputs.total] == 6.0
+
+
 def test_referencing_an_undefined_model_is_a_compile_error():
     """`SubModel(...)` where no `model SubModel:` exists anywhere is a compile error."""
     source = (

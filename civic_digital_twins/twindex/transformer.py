@@ -45,6 +45,10 @@ class TwindexTransformer(lark.Transformer):
         """Handle the ``Const`` field type alias for ``ConstIndex``."""
         return ("Const", None)
 
+    def const_timeseries_type(self, children: list) -> tuple[str, None]:
+        """Handle the ``ConstTimeseries`` field type alias for ``ConstTimeseriesIndex``."""
+        return ("ConstTimeseries", None)
+
     def field_decl(self, children: list) -> list[ir.Field]:
         """Expand one ``name1, name2: Type`` declaration into one :class:`~.ir.Field` per name."""
         *name_tokens, (type_name, size) = children

@@ -15,6 +15,7 @@ _TYPE_CTOR = {
     "Timeseries": "TimeseriesIndex",
     "Distribution": "DistributionIndex",
     "Const": "ConstIndex",
+    "ConstTimeseries": "ConstTimeseriesIndex",
 }
 _SCALAR_ANNOTATION = {"str": "str", "float": "float", "int": "int", "bool": "bool"}
 _NAMESPACE_LABEL = {"inputs": "input", "config": "config", "outputs": "output", "expose": "expose", "fns": "function"}

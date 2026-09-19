@@ -42,6 +42,7 @@ field_decl: NAME ("," NAME)* ":" field_type
            | "Index" -> index_type
            | "Timeseries" -> timeseries_type
            | "Distribution" -> distribution_type
+           | "ConstTimeseries" -> const_timeseries_type
            | "Const" -> const_type
 
 func_decl: NAME ("," NAME)*
