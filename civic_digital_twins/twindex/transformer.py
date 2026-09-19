@@ -279,10 +279,6 @@ class TwindexTransformer(lark.Transformer):
         args = children[1] if len(children) > 1 and children[1] is not None else ()
         return ir.CallExpr(name=str(name_tok), args=tuple(args))
 
-    def sum_call(self, children: list) -> ir.Expr:
-        """Handle ``expr.sum()``."""
-        return ir.SumReduce(value=children[0])
-
     def method_call(self, children: list) -> ir.Expr:
         """Handle any other zero-arg reduction/axis-op, e.g. ``expr.mean()``, ``expr.shift()``."""
         value, method_tok = children

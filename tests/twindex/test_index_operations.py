@@ -32,6 +32,7 @@ def _make_model(method_call: str, result_type: str) -> type:
 @pytest.mark.parametrize(
     "method,expected",
     [
+        ("sum()", np.sum(_VALUES)),
         ("mean()", np.mean(_VALUES)),
         ("min()", np.min(_VALUES)),
         ("max()", np.max(_VALUES)),

@@ -163,13 +163,6 @@ class ListLit(Expr):
 
 
 @dataclasses.dataclass(frozen=True)
-class SumReduce(Expr):
-    """``expr.sum()`` — collapses a Timeseries/Index to a scalar via its own axis reduction."""
-
-    value: Expr
-
-
-@dataclasses.dataclass(frozen=True)
 class MethodCall(Expr):
     """``expr.method(...)`` — any other zero/one-arg ``GenericIndex`` reduction or axis op."""
 

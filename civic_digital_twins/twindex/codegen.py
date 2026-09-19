@@ -224,14 +224,6 @@ class _Codegen:
                 args=args,
                 keywords=[],
             )
-        if isinstance(expr, ir.SumReduce):
-            return ast.Call(
-                func=ast.Attribute(
-                    value=self._compile_expr(expr.value, scope, bitwise=bitwise), attr="sum", ctx=ast.Load()
-                ),
-                args=[],
-                keywords=[],
-            )
         if isinstance(expr, ir.MethodCall):
             return ast.Call(
                 func=ast.Attribute(
