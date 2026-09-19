@@ -217,6 +217,8 @@ class _Codegen:
         if isinstance(expr, ir.PiecewiseExpr):
             return self._compile_piecewise(expr, scope)
         if isinstance(expr, ir.CallExpr):
+            if expr.name not in self._function_names:
+                raise TwindexCompileError(f"'call {expr.name}(...)' is not a declared function")
             self._needs_graph = True
             args = [ast.Constant(expr.name), *(self._compile_expr(a, scope, bitwise=bitwise) for a in expr.args)]
             return ast.Call(
@@ -487,7 +489,16 @@ class _Codegen:
             bases=[],
             keywords=[],
             body=body or [ast.Pass()],
-            decorator_list=[ast.Name("functions", ctx=ast.Load())],
+            # extra="forbid": Twindex's `functions:` block is exhaustive by
+            # construction, so a functor name absent from it should never be
+            # silently accepted at construction time.
+            decorator_list=[
+                ast.Call(
+                    func=ast.Name("functions", ctx=ast.Load()),
+                    args=[],
+                    keywords=[ast.keyword(arg="extra", value=ast.Constant("forbid"))],
+                )
+            ],
             type_params=[],
         )
 

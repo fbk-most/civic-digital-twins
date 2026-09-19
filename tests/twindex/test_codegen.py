@@ -142,6 +142,15 @@ def test_traffic_model_matches_hand_written_equivalent():
     )
 
 
+def test_generated_functions_class_rejects_an_undeclared_functor():
+    """Generated `@functions` classes use `extra="forbid"` — Twindex's `functions:` block is exhaustive."""
+    generated_source = compile_source((_FIXTURES / "traffic_model.twx").read_text())
+    TrafficModel = _exec_module(generated_source)["TrafficModel"]
+
+    with pytest.raises(TypeError):
+        TrafficModel.Functions(ts_solve=NumpyBackend.adapt(_ts_solve_double), not_declared=lambda x: x)
+
+
 # ---------------------------------------------------------------------------
 # inflow_smoke.twx — fixed-size unrolling, sum(...), piecewise
 # ---------------------------------------------------------------------------

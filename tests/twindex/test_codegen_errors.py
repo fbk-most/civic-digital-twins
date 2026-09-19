@@ -23,6 +23,16 @@ def _exec_module(source: str) -> dict:
     return namespace
 
 
+def test_calling_an_undeclared_function_is_a_compile_error():
+    """`call bar(...)` where only `foo` is declared is a compile error, not a runtime FunctionNotFound."""
+    source = (
+        "model M:\n    inputs:\n        a: Index\n    outputs:\n        b: Index\n"
+        "    functions:\n        foo\n    compute:\n        outputs.b = call bar(inputs.a)\n"
+    )
+    with pytest.raises(TwindexCompileError, match="not a declared function"):
+        compile_source(source)
+
+
 def test_empty_sum_range_is_a_compile_error():
     """`sum(... for e in 3..3)` has no terms to add — a compile error, not a silent empty sum."""
     source = (
