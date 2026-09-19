@@ -56,6 +56,15 @@ def test_literal_integer_subscript_key():
     assert result[m.outputs.first] == result[a[0]]
 
 
+def test_model_with_no_inputs_block_is_constructible_with_no_inputs_argument():
+    """A model declaring no `inputs:` block at all still compiles, with `inputs=` optional at construction."""
+    source = "model M:\n    outputs:\n        total: Index\n    compute:\n        outputs.total = 1.0 + 2.0\n"
+    M = _exec_module(compile_source(source))["M"]
+    m = M()
+    result = Evaluation(Scenario(m)).evaluate()
+    assert result[m.outputs.total] == 3.0
+
+
 def test_bare_loop_variable_as_value_in_sum():
     """`sum(e for e in 0..3)` — the loop variable itself as the summed value, not just a subscript key."""
     source = (
