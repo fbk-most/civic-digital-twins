@@ -283,6 +283,16 @@ class TwindexTransformer(lark.Transformer):
         """Handle ``expr.sum()``."""
         return ir.SumReduce(value=children[0])
 
+    def method_call(self, children: list) -> ir.Expr:
+        """Handle any other zero-arg reduction/axis-op, e.g. ``expr.mean()``, ``expr.shift()``."""
+        value, method_tok = children
+        return ir.MethodCall(value=value, method=str(method_tok))
+
+    def quantile_call(self, children: list) -> ir.Expr:
+        """Handle ``expr.quantile(q)``."""
+        value, q = children
+        return ir.MethodCall(value=value, method="quantile", args=(q,))
+
     def list_expr(self, children: list) -> ir.Expr:
         """Handle a literal constant table, e.g. ``[0.059, 0.012, ...]``."""
         return ir.ListLit(items=tuple(children))

@@ -95,8 +95,17 @@ suite: stmt+
 ?unary: "-" unary                        -> neg
       | postfix
 
+// Every GenericIndex reduction/axis-op besides `.sum()` (sum_call, just
+// below), plus `quantile(q)` (the one method taking an extra scalar
+// param). Every call here always uses the library's own default
+// `axis`/`periods`/`fill_value`, never overriding them.
+METHOD_NAME: "mean" | "min" | "max" | "std" | "var" | "median" | "prod" | "any" | "all" | "count_nonzero"
+           | "shift" | "roll" | "diff" | "cumulative"
+
 ?postfix: atom
-        | postfix "." "sum" "(" ")"      -> sum_call
+        | postfix "." "sum" "(" ")"           -> sum_call
+        | postfix "." METHOD_NAME "(" ")"     -> method_call
+        | postfix "." "quantile" "(" expr ")" -> quantile_call
 
 ?atom: NUMBER                            -> number
      | ESCAPED_STRING                    -> string

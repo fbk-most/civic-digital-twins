@@ -170,6 +170,15 @@ class SumReduce(Expr):
 
 
 @dataclasses.dataclass(frozen=True)
+class MethodCall(Expr):
+    """``expr.method(...)`` — any other zero/one-arg ``GenericIndex`` reduction or axis op."""
+
+    value: Expr
+    method: str
+    args: tuple[Expr, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
 class Infinity(Expr):
     """The ``inf`` literal."""
 

@@ -232,6 +232,14 @@ class _Codegen:
                 args=[],
                 keywords=[],
             )
+        if isinstance(expr, ir.MethodCall):
+            return ast.Call(
+                func=ast.Attribute(
+                    value=self._compile_expr(expr.value, scope, bitwise=bitwise), attr=expr.method, ctx=ast.Load()
+                ),
+                args=[self._compile_expr(a, scope, bitwise=bitwise) for a in expr.args],
+                keywords=[],
+            )
         if isinstance(expr, ir.Infinity):
             return ast.Call(func=ast.Name("float", ctx=ast.Load()), args=[ast.Constant("inf")], keywords=[])
         if isinstance(expr, ir.ListLit):
