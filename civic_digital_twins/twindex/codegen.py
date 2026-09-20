@@ -20,7 +20,13 @@ _TYPE_CTOR = {
 }
 _SCALAR_ANNOTATION = {"str": "str", "float": "float", "int": "int", "bool": "bool"}
 _NAMESPACE_LABEL = {"inputs": "input", "config": "config", "outputs": "output", "expose": "expose", "fns": "function"}
-_BIN_OPS: dict[str, ast.operator] = {"+": ast.Add(), "-": ast.Sub(), "*": ast.Mult(), "/": ast.Div()}
+_BIN_OPS: dict[str, ast.operator] = {
+    "+": ast.Add(),
+    "-": ast.Sub(),
+    "*": ast.Mult(),
+    "/": ast.Div(),
+    "**": ast.Pow(),
+}
 _CMP_OPS: dict[str, ast.cmpop] = {
     "==": ast.Eq(),
     "!=": ast.NotEq(),
@@ -192,6 +198,17 @@ class _Codegen:
             )
         if isinstance(expr, ir.BoolOp):
             values = [self._compile_expr(v, scope, bitwise=bitwise) for v in expr.values]
+            if expr.op == "xor":
+                # Unlike and/or/not, xor needs no bitwise/non-bitwise split: `^` always
+                # dispatches straight to __xor__, never to __bool__ (neither bool nor
+                # Index/Node need it to). and/or/not are split precisely because
+                # Index/Node has no meaningful __bool__ (falls back to always-truthy),
+                # so Python's real `and`/`or`/`not` would silently misbehave on them —
+                # a failure mode `^` can't hit either way.
+                node = values[0]
+                for v in values[1:]:
+                    node = ast.BinOp(left=node, op=ast.BitXor(), right=v)
+                return node
             if bitwise:
                 # graph Node conditions need elementwise &/| (Node has no truthy __bool__);
                 # left-fold since ast.BinOp is strictly binary, unlike ast.BoolOp.
@@ -216,6 +233,16 @@ class _Codegen:
             return ast.Call(
                 func=ast.Attribute(value=ast.Name("graph", ctx=ast.Load()), attr=expr.func, ctx=ast.Load()),
                 args=[self._compile_expr(expr.arg, scope, bitwise=bitwise)],
+                keywords=[],
+            )
+        if isinstance(expr, ir.BinaryFuncCall):
+            self._needs_graph = True
+            return ast.Call(
+                func=ast.Attribute(value=ast.Name("graph", ctx=ast.Load()), attr=expr.func, ctx=ast.Load()),
+                args=[
+                    self._compile_expr(expr.left, scope, bitwise=bitwise),
+                    self._compile_expr(expr.right, scope, bitwise=bitwise),
+                ],
                 keywords=[],
             )
         if isinstance(expr, ir.SumFor):

@@ -76,9 +76,25 @@ suite: stmt+
 
 // --- Expression sublanguage ---------------------------------------------
 
+// and/or/xor/not compile differently depending on context (see codegen.py):
+// real Python and/or/not for construction-time conditions (plain bool
+// operands, e.g. config.* comparisons), bitwise &/|/~ for evaluation-time
+// piecewise conditions (Index/Node operands, which have no meaningful
+// __bool__ — it defaults to always-truthy). and/or/xor would all work
+// correctly using the bitwise spelling unconditionally too —
+// bool.__and__/__or__/__xor__ give correct bool results either way, which
+// is exactly why xor's codegen always uses `^` regardless of context.
+// `not`/`~` is the one exception that can't be unified: `~` on a real bool
+// inverts its underlying int (`~True == -2`, always truthy — Python is
+// deprecating this for exactly that reason), while real `not` on a Node
+// uses its always-truthy default __bool__ and silently collapses to the
+// constant False. So the correct spelling for `not` genuinely depends on
+// the runtime operand type, and that's the one thing forcing a context
+// split to exist at all.
 ?expr: or_test
 
-?or_test: and_test ("or" and_test)*      -> bool_or
+?or_test: xor_test ("or" xor_test)*      -> bool_or
+?xor_test: and_test ("xor" and_test)*    -> bool_xor
 ?and_test: not_test ("and" not_test)*    -> bool_and
 ?not_test: "not" not_test                -> not_op
          | comparison
@@ -93,13 +109,23 @@ suite: stmt+
      | unary
 !mul_op: "*" | "/"
 ?unary: "-" unary                        -> neg
+      | power
+
+// Right-associative, and lets a unary minus appear on the exponent (`2 **
+// -2`) while `-2 ** 2` still parses as `-(2 ** 2)`, matching Python.
+?power: postfix "**" unary               -> pow_op
       | postfix
 
 // Every GenericIndex reduction/axis-op, plus `quantile(q)` (the one method
 // taking an extra scalar param). Every call here always uses the library's
 // own default `axis`/`periods`/`fill_value`, never overriding them.
-METHOD_NAME: "sum" | "mean" | "min" | "max" | "std" | "var" | "median" | "prod" | "any" | "all" | "count_nonzero"
-           | "shift" | "roll" | "diff" | "cumulative"
+//
+// Explicit priority (matching NAMESPACE's own ".2" below): a multi-alternative
+// keyword terminal needs one for the contextual lexer to scope a nested
+// expression correctly wherever it's used as an argument (confirmed by a
+// concrete regression — FUNC_NAME needs the same treatment, below).
+METHOD_NAME.2: "sum" | "mean" | "min" | "max" | "std" | "var" | "median" | "prod" | "any" | "all" | "count_nonzero"
+             | "shift" | "roll" | "diff" | "cumulative"
 
 ?postfix: atom
         | postfix "." METHOD_NAME "(" ")"     -> method_call
@@ -113,6 +139,7 @@ METHOD_NAME: "sum" | "mean" | "min" | "max" | "std" | "var" | "median" | "prod" 
      | attr_expr
      | index_expr
      | func_call
+     | binary_func_call
      | sum_expr
      | piecewise_expr
      | call_expr
@@ -157,8 +184,13 @@ index_expr: [NAMESPACE "."] NAME "[" index_key "]"
 ?index_key: NAME -> index_var
           | INT -> index_lit
 
+// Explicit priority — see METHOD_NAME's comment above for why a
+// multi-alternative keyword terminal needs one.
 func_call: FUNC_NAME "(" expr ")"
-FUNC_NAME: "exp"
+FUNC_NAME.2: "exp" | "log" | "sqrt" | "abs" | "sign" | "floor" | "ceil" | "round"
+
+binary_func_call: BINARY_FUNC_NAME "(" expr "," expr ")"
+BINARY_FUNC_NAME.2: "maximum" | "minimum" | "modulo"
 
 sum_expr: "sum" "(" expr "for" NAME "in" range_expr ")"
 

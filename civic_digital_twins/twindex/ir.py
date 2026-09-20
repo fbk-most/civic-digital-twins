@@ -104,10 +104,19 @@ class Compare(Expr):
 
 @dataclasses.dataclass(frozen=True)
 class FuncCall(Expr):
-    """A named built-in function, e.g. ``exp(x)`` -> ``graph.exp(x)``."""
+    """A named built-in one-argument function, e.g. ``exp(x)`` -> ``graph.exp(x)``."""
 
     func: str
     arg: Expr
+
+
+@dataclasses.dataclass(frozen=True)
+class BinaryFuncCall(Expr):
+    """A named built-in two-argument function, e.g. ``maximum(a, b)`` -> ``graph.maximum(a, b)``."""
+
+    func: str
+    left: Expr
+    right: Expr
 
 
 @dataclasses.dataclass(frozen=True)

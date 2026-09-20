@@ -186,6 +186,10 @@ class TwindexTransformer(lark.Transformer):
         """Handle ``a or b or ...``."""
         return children[0] if len(children) == 1 else ir.BoolOp(op="or", values=tuple(children))
 
+    def bool_xor(self, children: list) -> ir.Expr:
+        """Handle ``a xor b xor ...``."""
+        return children[0] if len(children) == 1 else ir.BoolOp(op="xor", values=tuple(children))
+
     def bool_and(self, children: list) -> ir.Expr:
         """Handle ``a and b and ...``."""
         return children[0] if len(children) == 1 else ir.BoolOp(op="and", values=tuple(children))
@@ -222,6 +226,11 @@ class TwindexTransformer(lark.Transformer):
         """Handle unary ``-a``."""
         return ir.UnaryOp(op="-", operand=children[0])
 
+    def pow_op(self, children: list) -> ir.Expr:
+        """Handle ``a ** b``."""
+        left, right = children
+        return ir.BinOp(op="**", left=left, right=right)
+
     def name_ref(self, children: list) -> ir.Expr:
         """Handle a bare identifier."""
         return ir.NameRef(name=str(children[0]))
@@ -246,9 +255,14 @@ class TwindexTransformer(lark.Transformer):
         return ir.IndexExpr(namespace=namespace, name=str(name_tok), key=key)
 
     def func_call(self, children: list) -> ir.Expr:
-        """Handle a built-in named function call, e.g. ``exp(x)``."""
+        """Handle a built-in one-argument named function call, e.g. ``exp(x)``."""
         func_tok, arg = children
         return ir.FuncCall(func=str(func_tok), arg=arg)
+
+    def binary_func_call(self, children: list) -> ir.Expr:
+        """Handle a built-in two-argument named function call, e.g. ``maximum(a, b)``."""
+        func_tok, left, right = children
+        return ir.BinaryFuncCall(func=str(func_tok), left=left, right=right)
 
     def sum_expr(self, children: list) -> ir.Expr:
         """Handle ``sum(expr for e in start..stop)``."""
