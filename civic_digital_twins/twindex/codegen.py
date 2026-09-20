@@ -46,12 +46,14 @@ class _Scope:
         local_names: set[str],
         loop_vars: frozenset[str] = frozenset(),
         loop_bindings: dict[str, int] | None = None,
-        submodule_types: dict[str, str] | None = None,
+        submodule_types: dict[str, frozenset[str]] | None = None,
     ) -> None:
         self.local_names = local_names  # shared, mutated as compute() statements are compiled in order
         self.loop_vars = loop_vars
         self.loop_bindings = loop_bindings or {}
-        self.submodule_types = submodule_types if submodule_types is not None else {}  # var name -> model name
+        # var name -> set of model names it could be bound to at this program point (usually one;
+        # more than one once control flow has merged past an if/else assigning different types).
+        self.submodule_types = submodule_types if submodule_types is not None else {}
 
     def with_loop_var(self, var: str) -> "_Scope":
         return _Scope(self.local_names, self.loop_vars | {var}, self.loop_bindings, self.submodule_types)
@@ -60,6 +62,10 @@ class _Scope:
         bindings = dict(self.loop_bindings)
         bindings[var] = value
         return _Scope(self.local_names, self.loop_vars, bindings, self.submodule_types)
+
+    def with_isolated_submodule_types(self) -> "_Scope":
+        """Build a child scope for one branch of an `if`/`else`: same names, an isolated copy of submodule types."""
+        return _Scope(self.local_names, self.loop_vars, self.loop_bindings, dict(self.submodule_types))
 
 
 class _Codegen:
@@ -345,17 +351,33 @@ class _Codegen:
         return ast.Call(func=ast.Name(expr.model_name, ctx=ast.Load()), args=[], keywords=keywords)
 
     def _resolve_submodule_attr(self, expr: ir.SubmoduleAttr, scope: _Scope) -> ast.expr:
-        """Resolve ``sub.outputs.x`` / ``sub.expose.x``, validated against the submodule's declared shape."""
-        target_name = scope.submodule_types.get(expr.var)
-        if target_name is None:
+        """Resolve ``sub.outputs.x`` / ``sub.expose.x``.
+
+        Validated against every submodule type *var* could be bound to at this point:
+        usually just one, but more than one if an enclosing ``if``/``else`` assigned different
+        submodule types to the same local and this read sits after the branches merge back
+        together — the field must be declared on all of them, not just whichever type happens
+        to be recorded.
+        """
+        candidates = scope.submodule_types.get(expr.var)
+        if not candidates:
             raise TwindexCompileError(f"{expr.var!r} is not a submodule instance")
-        target = self.known_models[target_name]
-        fields = target.outputs if expr.namespace == "outputs" else target.expose
-        declared = {f.name for f in fields}
-        if expr.name not in declared:
-            label = _NAMESPACE_LABEL[expr.namespace]
+        label = _NAMESPACE_LABEL[expr.namespace]
+
+        def _declared_names(model_name: str) -> set[str]:
+            target = self.known_models[model_name]
+            fields = target.outputs if expr.namespace == "outputs" else target.expose
+            return {f.name for f in fields}
+
+        missing = [name for name in sorted(candidates) if expr.name not in _declared_names(name)]
+        if missing:
+            if len(candidates) == 1:
+                raise TwindexCompileError(
+                    f"'{expr.var}.{expr.namespace}.{expr.name}' is not a declared {label} field of {missing[0]}"
+                )
             raise TwindexCompileError(
-                f"'{expr.var}.{expr.namespace}.{expr.name}' is not a declared {label} field of {target_name}"
+                f"'{expr.var}.{expr.namespace}.{expr.name}' is not a declared {label} field of {missing} — "
+                f"{expr.var!r} may be bound to any of {sorted(candidates)} depending on which branch ran"
             )
         return ast.Attribute(
             value=ast.Attribute(value=ast.Name(expr.var, ctx=ast.Load()), attr=expr.namespace, ctx=ast.Load()),
@@ -378,7 +400,7 @@ class _Codegen:
             self._resolve_assign_target(stmt.namespace, stmt.name)
             value_ast = self._compile_expr(stmt.value, scope)
             if isinstance(stmt.value, ir.SubmoduleCall):
-                scope.submodule_types[stmt.name] = stmt.value.model_name
+                scope.submodule_types[stmt.name] = frozenset({stmt.value.model_name})
             ctor = self._wrap_ctor_for(stmt.name, stmt.type)
             if ctor is not None:
                 self._used_ctors.add(ctor)
@@ -420,8 +442,22 @@ class _Codegen:
             return ast.Assign(targets=[ast.Name(stmt.name, ctx=ast.Store())], value=comp)
         if isinstance(stmt, ir.If):
             test = self._compile_expr(stmt.cond, scope)
-            then_body = [self._compile_stmt(s, scope) for s in stmt.then] or [ast.Pass()]
-            orelse_body = [self._compile_stmt(s, scope) for s in stmt.orelse] if stmt.orelse else []
+            # Each branch starts from the same pre-if submodule-type bindings but is compiled
+            # against its own independent copy, so a type assigned in one arm doesn't leak into
+            # the other. Past the if, a local's possible type is the union of both arms' outcomes —
+            # later reads (_resolve_submodule_attr) validate a field against every candidate, not
+            # just whichever branch happened to compile last.
+            then_scope = scope.with_isolated_submodule_types()
+            then_body = [self._compile_stmt(s, then_scope) for s in stmt.then] or [ast.Pass()]
+            orelse_scope = scope.with_isolated_submodule_types()
+            orelse_body = [self._compile_stmt(s, orelse_scope) for s in stmt.orelse] if stmt.orelse else []
+            merged_keys = then_scope.submodule_types.keys() | orelse_scope.submodule_types.keys()
+            merged = {
+                k: then_scope.submodule_types.get(k, frozenset()) | orelse_scope.submodule_types.get(k, frozenset())
+                for k in merged_keys
+            }
+            scope.submodule_types.clear()
+            scope.submodule_types.update(merged)
             return ast.If(test=test, body=then_body, orelse=orelse_body)
         # Every ir.Stmt subtype has a case above; unreachable unless a new one is
         # added without a matching branch here.
