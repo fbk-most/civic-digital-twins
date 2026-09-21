@@ -53,25 +53,66 @@ class _Scope:
         loop_vars: frozenset[str] = frozenset(),
         loop_bindings: dict[str, int] | None = None,
         submodule_types: dict[str, frozenset[str]] | None = None,
+        ever_assigned_names: set[str] | None = None,
+        ever_submodule_names: set[str] | None = None,
     ) -> None:
-        self.local_names = local_names  # shared, mutated as compute() statements are compiled in order
+        # Flow-sensitive: "definitely assigned on every path reaching this point" — isolated into an
+        # independent copy on entry to each arm of an if/elif/else (with_isolated_branch_scope) and
+        # intersected back on merge, so a name bound in only some arms doesn't survive past the branch,
+        # and isn't visible to a sibling arm that can never run at the same time either.
+        self.local_names = local_names
         self.loop_vars = loop_vars
         self.loop_bindings = loop_bindings or {}
         # var name -> set of model names it could be bound to at this program point (usually one;
         # more than one once control flow has merged past an if/else assigning different types).
+        # Same flow-sensitive isolate-then-intersect treatment as local_names.
         self.submodule_types = submodule_types if submodule_types is not None else {}
+        # Monotonic, shared across every arm (never isolated, never shrinks): "was this name ever
+        # assigned/bound to a submodule anywhere earlier in compute(), on any branch" — used only to
+        # give a more precise error message (assigned on some branches vs. never assigned at all),
+        # never to decide whether a read is actually safe.
+        self.ever_assigned_names = ever_assigned_names if ever_assigned_names is not None else set()
+        self.ever_submodule_names = ever_submodule_names if ever_submodule_names is not None else set()
 
     def with_loop_var(self, var: str) -> "_Scope":
-        return _Scope(self.local_names, self.loop_vars | {var}, self.loop_bindings, self.submodule_types)
+        return _Scope(
+            self.local_names,
+            self.loop_vars | {var},
+            self.loop_bindings,
+            self.submodule_types,
+            self.ever_assigned_names,
+            self.ever_submodule_names,
+        )
 
     def with_binding(self, var: str, value: int) -> "_Scope":
         bindings = dict(self.loop_bindings)
         bindings[var] = value
-        return _Scope(self.local_names, self.loop_vars, bindings, self.submodule_types)
+        return _Scope(
+            self.local_names,
+            self.loop_vars,
+            bindings,
+            self.submodule_types,
+            self.ever_assigned_names,
+            self.ever_submodule_names,
+        )
 
-    def with_isolated_submodule_types(self) -> "_Scope":
-        """Build a child scope for one branch of an `if`/`else`: same names, an isolated copy of submodule types."""
-        return _Scope(self.local_names, self.loop_vars, self.loop_bindings, dict(self.submodule_types))
+    def with_isolated_branch_scope(self) -> "_Scope":
+        """Build a child scope for one arm of an `if`/`elif`/`else`.
+
+        Independent copies of the flow-sensitive state (`local_names`, `submodule_types`) so one
+        arm's assignments are invisible to a sibling arm — the two can never both run — and to code
+        after the branch unless every arm agrees. The diagnostic-only `ever_assigned_names`/
+        `ever_submodule_names` stay shared by reference, since they accumulate across every arm
+        regardless of mutual exclusivity.
+        """
+        return _Scope(
+            set(self.local_names),
+            self.loop_vars,
+            self.loop_bindings,
+            dict(self.submodule_types),
+            self.ever_assigned_names,
+            self.ever_submodule_names,
+        )
 
 
 class _Codegen:
@@ -108,6 +149,11 @@ class _Codegen:
             return ast.Name(name, ctx=ast.Load())
         if name in scope.local_names:
             return ast.Name(name, ctx=ast.Load())
+        if name in scope.ever_assigned_names:
+            raise TwindexCompileError(
+                f"{name!r} is not definitely assigned at this point — it's only assigned on some "
+                f"branches of an if/elif/else, not all of them"
+            )
         raise TwindexCompileError(
             f"{name!r} is not declared — did you mean 'inputs.{name}', 'config.{name}', "
             f"'outputs.{name}', or 'expose.{name}'?"
@@ -139,6 +185,11 @@ class _Codegen:
         # variable it was assigned to (see _compile_stmt's Assign/UnrolledAssign
         # handling, which uses the bare field name as the Python variable name).
         if name not in scope.local_names:
+            if name in scope.ever_assigned_names:
+                raise TwindexCompileError(
+                    f"'{namespace}.{name}' is not definitely assigned at this point — it's only "
+                    f"assigned on some branches of an if/elif/else, not all of them"
+                )
             raise TwindexCompileError(f"'{namespace}.{name}' is read before being assigned")
         return ast.Name(name, ctx=ast.Load())
 
@@ -388,6 +439,11 @@ class _Codegen:
         """
         candidates = scope.submodule_types.get(expr.var)
         if not candidates:
+            if expr.var in scope.ever_submodule_names:
+                raise TwindexCompileError(
+                    f"{expr.var!r} is not a submodule instance at this point — it's only bound to "
+                    f"one on some branches of an if/elif/else, not all of them"
+                )
             raise TwindexCompileError(f"{expr.var!r} is not a submodule instance")
         label = _NAMESPACE_LABEL[expr.namespace]
 
@@ -428,6 +484,7 @@ class _Codegen:
             value_ast = self._compile_expr(stmt.value, scope)
             if isinstance(stmt.value, ir.SubmoduleCall):
                 scope.submodule_types[stmt.name] = frozenset({stmt.value.model_name})
+                scope.ever_submodule_names.add(stmt.name)
             ctor = self._wrap_ctor_for(stmt.name, stmt.type)
             if ctor is not None:
                 self._used_ctors.add(ctor)
@@ -437,6 +494,7 @@ class _Codegen:
             else:
                 rhs = value_ast
             scope.local_names.add(stmt.name)
+            scope.ever_assigned_names.add(stmt.name)
             return ast.Assign(targets=[ast.Name(stmt.name, ctx=ast.Store())], value=rhs)
         if isinstance(stmt, ir.UnrolledAssign):
             self._resolve_assign_target(stmt.namespace, stmt.name)
@@ -466,26 +524,37 @@ class _Codegen:
                 ],
             )
             scope.local_names.add(stmt.name)
+            scope.ever_assigned_names.add(stmt.name)
             return ast.Assign(targets=[ast.Name(stmt.name, ctx=ast.Store())], value=comp)
         if isinstance(stmt, ir.If):
             test = self._compile_expr(stmt.cond, scope)
-            # Each branch starts from the same pre-if submodule-type bindings but is compiled
-            # against its own independent copy, so a type assigned in one arm doesn't leak into
-            # the other. Past the if, a local's possible type is the union of both arms'
-            # outcomes — but only for a local both arms actually agree is a submodule instance
-            # at all; one bound only in one arm (e.g. an `if` with no `else`, or an `elif` chain
-            # with no final `else`) might not be assigned on the other path — a real
-            # UnboundLocalError at runtime, not merely an unknown type — so it's dropped
-            # entirely rather than kept with an artificially narrowed candidate set. Later reads
-            # (_resolve_submodule_attr) validate a field against every remaining candidate.
-            then_scope = scope.with_isolated_submodule_types()
+            # Each branch starts from the same pre-if bindings but is compiled against its own
+            # independent copy of local_names/submodule_types, so a name assigned in one arm isn't
+            # visible while compiling the other — the two can never both run. Past the if, a name
+            # (scratch local, or output/expose field, since both live in local_names) is definitely
+            # assigned only if *every* arm assigned it — one bound only in one arm (e.g. an `if` with
+            # no `else`, or an `elif` chain with no final `else`) might not be assigned on the other
+            # path — a real UnboundLocalError at runtime — so it's dropped from local_names entirely
+            # rather than kept on the strength of one arm. Same treatment, same reasoning, for
+            # submodule_types: a local both arms agree is a submodule instance keeps the union of
+            # their candidate types (validated per-field by _resolve_submodule_attr); one only some
+            # arms treat as a submodule is dropped from submodule_types too, even if it survives in
+            # local_names as an ordinarily-typed value — nothing here checks *what* a name that
+            # survives in local_names is used consistently as, only that it's bound at all.
+            then_scope = scope.with_isolated_branch_scope()
             then_body = [self._compile_stmt(s, then_scope) for s in stmt.then] or [ast.Pass()]
-            orelse_scope = scope.with_isolated_submodule_types()
+            orelse_scope = scope.with_isolated_branch_scope()
             orelse_body = [self._compile_stmt(s, orelse_scope) for s in stmt.orelse] if stmt.orelse else []
+
+            merged_locals = then_scope.local_names & orelse_scope.local_names
+            scope.local_names.clear()
+            scope.local_names.update(merged_locals)
+
             merged_keys = then_scope.submodule_types.keys() & orelse_scope.submodule_types.keys()
-            merged = {k: then_scope.submodule_types[k] | orelse_scope.submodule_types[k] for k in merged_keys}
+            merged_types = {k: then_scope.submodule_types[k] | orelse_scope.submodule_types[k] for k in merged_keys}
             scope.submodule_types.clear()
-            scope.submodule_types.update(merged)
+            scope.submodule_types.update(merged_types)
+
             return ast.If(test=test, body=then_body, orelse=orelse_body)
         # Every ir.Stmt subtype has a case above; unreachable unless a new one is
         # added without a matching branch here.
@@ -575,6 +644,11 @@ class _Codegen:
 
         for f in (*model.outputs, *model.expose):
             if f.name not in scope.local_names:
+                if f.name in scope.ever_assigned_names:
+                    raise TwindexCompileError(
+                        f"output/expose field {f.name!r} is not definitely assigned — it's only "
+                        f"assigned on some branches of an if/elif/else, not all of them"
+                    )
                 raise TwindexCompileError(f"output/expose field {f.name!r} is never assigned in compute")
 
         outputs_call = ast.Call(

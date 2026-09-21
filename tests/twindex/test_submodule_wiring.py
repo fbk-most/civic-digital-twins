@@ -230,6 +230,25 @@ def test_reading_a_submodule_bound_only_inside_an_if_with_no_else_is_a_compile_e
         compile_source(source)
 
 
+def test_local_reassigned_to_a_submodule_in_only_one_branch_is_not_tracked_as_a_submodule_after():
+    """A local bound to a value, then a submodule in only one arm of an `if`, stays bound — but not as a submodule."""
+    source = (
+        _SUB
+        + "model Composite:\n"
+        + "    inputs:\n        x: Index\n"
+        + '    config:\n        mode: str = "a"\n'
+        + "    outputs:\n        y: Index\n"
+        + "    compute:\n"
+        + "        v = inputs.x\n"
+        + '        if config.mode == "a":\n'
+        + "            v = Sub(inputs: {x = inputs.x})\n"
+        + "        end\n"
+        + "        outputs.y = v.outputs.y\n"
+    )
+    with pytest.raises(TwindexCompileError, match="not a submodule instance"):
+        compile_source(source)
+
+
 def test_only_outputs_and_expose_can_be_read_off_a_submodule():
     """`sub.inputs.x` / `sub.config.x` — only `.outputs`/`.expose` are legal off a submodule instance."""
     source = (

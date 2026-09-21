@@ -251,6 +251,116 @@ def test_elif_chain_of_submodule_selection_matches_hand_computed_values():
         assert result[m.outputs.result] == 5.0 * factor
 
 
+def test_local_assigned_before_an_if_and_untouched_by_either_branch_stays_usable_after():
+    """A local bound before an `if`, touched by neither arm, keeps its pre-`if` binding afterward."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        result: Index\n"
+        "    compute:\n"
+        "        val = inputs.a\n"
+        '        if config.mode == "b":\n'
+        "            outputs.result = inputs.a * 2.0\n"
+        "        else:\n"
+        "            outputs.result = inputs.a * 3.0\n"
+        "        end\n"
+        "        outputs.result = val\n"
+    )
+    M = _exec_module(compile_source(source))["M"]
+    m = M(inputs=M.Inputs(a=Index("a", 10.0)), config=M.Config(mode="a"))
+    result = Evaluation(Scenario(m)).evaluate()
+    assert result[m.outputs.result] == 10.0
+
+
+def test_local_assigned_only_inside_an_if_with_no_else_is_a_compile_error():
+    """A scratch local bound only in an `if` with no `else` might not exist on the other path — caught."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        b: Index\n"
+        "    compute:\n"
+        '        if config.mode == "a":\n'
+        "            tmp = inputs.a\n"
+        "        end\n"
+        "        outputs.b = tmp\n"
+    )
+    with pytest.raises(TwindexCompileError, match="only assigned on some branches"):
+        compile_source(source)
+
+
+def test_local_assigned_only_in_some_arms_of_an_elif_chain_is_a_compile_error():
+    """Same check across a full `elif` chain with no final `else`, not just a binary `if`."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        b: Index\n"
+        "    compute:\n"
+        '        if config.mode == "a":\n'
+        "            tmp = inputs.a\n"
+        '        elif config.mode == "b":\n'
+        "            tmp = inputs.a * 2.0\n"
+        "        end\n"
+        "        outputs.b = tmp\n"
+    )
+    with pytest.raises(TwindexCompileError, match="only assigned on some branches"):
+        compile_source(source)
+
+
+def test_output_field_assigned_only_inside_an_if_with_no_else_is_a_compile_error():
+    """An `outputs.` field assigned only in an `if` with no `else` — caught before the implicit `return`."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        y: Index\n"
+        "    compute:\n"
+        '        if config.mode == "a":\n'
+        "            outputs.y = inputs.a\n"
+        "        end\n"
+    )
+    with pytest.raises(TwindexCompileError, match="only assigned on some branches"):
+        compile_source(source)
+
+
+def test_expose_field_assigned_only_inside_an_if_with_no_else_is_a_compile_error():
+    """Same check for an `expose.` field, not just `outputs.`."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        y: Index\n"
+        "    expose:\n        z: Index\n"
+        "    compute:\n"
+        "        outputs.y = inputs.a\n"
+        '        if config.mode == "a":\n'
+        "            expose.z = inputs.a\n"
+        "        end\n"
+    )
+    with pytest.raises(TwindexCompileError, match="only assigned on some branches"):
+        compile_source(source)
+
+
+def test_local_assigned_in_one_branch_is_not_visible_in_the_sibling_branch():
+    """A name bound only in the `then` arm must not leak into the `else` arm of the *same* `if`."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        y: Index\n"
+        "    compute:\n"
+        '        if config.mode == "a":\n'
+        "            tmp = inputs.a\n"
+        "        else:\n"
+        "            outputs.y = tmp\n"
+        "        end\n"
+    )
+    with pytest.raises(TwindexCompileError, match="only assigned on some branches"):
+        compile_source(source)
+
+
 def test_elif_chain_of_submodule_selection_still_rejects_a_field_missing_from_one_branch():
     """The cross-branch submodule field check still fires across an `elif` chain, not just a binary `if`/`else`."""
     source = (

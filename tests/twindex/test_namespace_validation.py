@@ -76,6 +76,23 @@ def test_reading_outputs_field_before_it_is_assigned_is_rejected():
         compile_source(source)
 
 
+def test_reading_an_output_field_assigned_only_in_some_branches_gives_a_precise_error():
+    """Reading `outputs.b` after an `if` where only one arm assigned it distinguishes from 'never assigned'."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        b: Index\n        c: Index\n"
+        "    compute:\n"
+        '        if config.mode == "a":\n'
+        "            outputs.b = inputs.a\n"
+        "        end\n"
+        "        outputs.c = outputs.b\n"
+    )
+    with pytest.raises(TwindexCompileError, match="only assigned on some branches"):
+        compile_source(source)
+
+
 def test_outputs_and_expose_sharing_a_name_is_rejected():
     """A field declared in both `outputs:` and `expose:` would collide at the generated-Python-variable level."""
     source = (
