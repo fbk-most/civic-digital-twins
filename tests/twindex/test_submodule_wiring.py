@@ -212,6 +212,24 @@ def test_reading_outputs_off_a_non_submodule_name_is_a_compile_error():
         compile_source(source)
 
 
+def test_reading_a_submodule_bound_only_inside_an_if_with_no_else_is_a_compile_error():
+    """`sub` assigned only in an `if` with no `else` might not exist on the other path — reading it after is caught."""
+    source = (
+        _SUB
+        + "model Composite:\n"
+        + "    inputs:\n        x: Index\n"
+        + '    config:\n        mode: str = "a"\n'
+        + "    outputs:\n        y: Index\n"
+        + "    compute:\n"
+        + '        if config.mode == "a":\n'
+        + "            sub = Sub(inputs: {x = inputs.x})\n"
+        + "        end\n"
+        + "        outputs.y = sub.outputs.y\n"
+    )
+    with pytest.raises(TwindexCompileError, match="not a submodule instance"):
+        compile_source(source)
+
+
 def test_only_outputs_and_expose_can_be_read_off_a_submodule():
     """`sub.inputs.x` / `sub.config.x` — only `.outputs`/`.expose` are legal off a submodule instance."""
     source = (

@@ -471,18 +471,19 @@ class _Codegen:
             test = self._compile_expr(stmt.cond, scope)
             # Each branch starts from the same pre-if submodule-type bindings but is compiled
             # against its own independent copy, so a type assigned in one arm doesn't leak into
-            # the other. Past the if, a local's possible type is the union of both arms' outcomes —
-            # later reads (_resolve_submodule_attr) validate a field against every candidate, not
-            # just whichever branch happened to compile last.
+            # the other. Past the if, a local's possible type is the union of both arms'
+            # outcomes — but only for a local both arms actually agree is a submodule instance
+            # at all; one bound only in one arm (e.g. an `if` with no `else`, or an `elif` chain
+            # with no final `else`) might not be assigned on the other path — a real
+            # UnboundLocalError at runtime, not merely an unknown type — so it's dropped
+            # entirely rather than kept with an artificially narrowed candidate set. Later reads
+            # (_resolve_submodule_attr) validate a field against every remaining candidate.
             then_scope = scope.with_isolated_submodule_types()
             then_body = [self._compile_stmt(s, then_scope) for s in stmt.then] or [ast.Pass()]
             orelse_scope = scope.with_isolated_submodule_types()
             orelse_body = [self._compile_stmt(s, orelse_scope) for s in stmt.orelse] if stmt.orelse else []
-            merged_keys = then_scope.submodule_types.keys() | orelse_scope.submodule_types.keys()
-            merged = {
-                k: then_scope.submodule_types.get(k, frozenset()) | orelse_scope.submodule_types.get(k, frozenset())
-                for k in merged_keys
-            }
+            merged_keys = then_scope.submodule_types.keys() & orelse_scope.submodule_types.keys()
+            merged = {k: then_scope.submodule_types[k] | orelse_scope.submodule_types[k] for k in merged_keys}
             scope.submodule_types.clear()
             scope.submodule_types.update(merged)
             return ast.If(test=test, body=then_body, orelse=orelse_body)
