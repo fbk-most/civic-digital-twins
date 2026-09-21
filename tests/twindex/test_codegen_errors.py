@@ -169,3 +169,113 @@ def test_and_in_a_construction_time_if_condition():
     m = M(inputs=M.Inputs(a=a), config=M.Config(x="p", y="q"))
     result = Evaluation(Scenario(m)).evaluate()
     assert result[m.outputs.b] == 3.0
+
+
+@pytest.mark.parametrize("mode,factor", [("a", 1.0), ("b", 2.0), ("c", 3.0), ("d", 4.0)])
+def test_if_elif_elif_else_chain_selects_the_right_branch(mode: str, factor: float):
+    """A 4-way `if`/`elif`/`elif`/`else` chain selects the matching branch, same as nested `if`/`else` would."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        result: Index\n"
+        "    compute:\n"
+        '        if config.mode == "a":\n'
+        "            outputs.result = inputs.a * 1.0\n"
+        '        elif config.mode == "b":\n'
+        "            outputs.result = inputs.a * 2.0\n"
+        '        elif config.mode == "c":\n'
+        "            outputs.result = inputs.a * 3.0\n"
+        "        else:\n"
+        "            outputs.result = inputs.a * 4.0\n"
+        "        end\n"
+    )
+    M = _exec_module(compile_source(source))["M"]
+    m = M(inputs=M.Inputs(a=Index("a", 10.0)), config=M.Config(mode=mode))
+    result = Evaluation(Scenario(m)).evaluate()
+    assert result[m.outputs.result] == 10.0 * factor
+
+
+def test_elif_chain_with_no_final_else():
+    """The trailing `else:` is optional after an `elif` chain too, same as with plain `if`/`else`."""
+    source = (
+        "model M:\n"
+        "    inputs:\n        a: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        result: Index\n"
+        "    compute:\n"
+        "        val = inputs.a\n"
+        '        if config.mode == "b":\n'
+        "            val = inputs.a * 2.0\n"
+        '        elif config.mode == "c":\n'
+        "            val = inputs.a * 3.0\n"
+        "        end\n"
+        "        outputs.result = val\n"
+    )
+    M = _exec_module(compile_source(source))["M"]
+    m = M(inputs=M.Inputs(a=Index("a", 10.0)), config=M.Config(mode="z"))
+    result = Evaluation(Scenario(m)).evaluate()
+    assert result[m.outputs.result] == 10.0
+
+
+def test_elif_chain_of_submodule_selection_matches_hand_computed_values():
+    """`if`/`elif`/`elif`/`else` choosing between 3 submodule types works the same as a binary `if`/`else` would."""
+    source = (
+        "model A:\n"
+        "    inputs:\n        x: Index\n    outputs:\n        y: Index\n"
+        "    compute:\n        outputs.y = inputs.x * 1.0\n"
+        "model B:\n"
+        "    inputs:\n        x: Index\n    outputs:\n        y: Index\n"
+        "    compute:\n        outputs.y = inputs.x * 2.0\n"
+        "model C:\n"
+        "    inputs:\n        x: Index\n    outputs:\n        y: Index\n"
+        "    compute:\n        outputs.y = inputs.x * 3.0\n"
+        "model Composite:\n"
+        "    inputs:\n        x: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        result: Index\n"
+        "    compute:\n"
+        '        if config.mode == "a":\n'
+        "            sub = A(inputs: {x = inputs.x})\n"
+        '        elif config.mode == "b":\n'
+        "            sub = B(inputs: {x = inputs.x})\n"
+        "        else:\n"
+        "            sub = C(inputs: {x = inputs.x})\n"
+        "        end\n"
+        "        outputs.result = sub.outputs.y\n"
+    )
+    M = _exec_module(compile_source(source))["Composite"]
+    for mode, factor in [("a", 1.0), ("b", 2.0), ("z", 3.0)]:
+        m = M(inputs=M.Inputs(x=Index("x", 5.0)), config=M.Config(mode=mode))
+        result = Evaluation(Scenario(m)).evaluate()
+        assert result[m.outputs.result] == 5.0 * factor
+
+
+def test_elif_chain_of_submodule_selection_still_rejects_a_field_missing_from_one_branch():
+    """The cross-branch submodule field check still fires across an `elif` chain, not just a binary `if`/`else`."""
+    source = (
+        "model A:\n"
+        "    inputs:\n        x: Index\n    outputs:\n        y: Index\n"
+        "    compute:\n        outputs.y = inputs.x\n"
+        "model B:\n"
+        "    inputs:\n        x: Index\n    outputs:\n        y: Index\n"
+        "    compute:\n        outputs.y = inputs.x\n"
+        "model C:\n"
+        "    inputs:\n        x: Index\n    outputs:\n        z: Index\n"
+        "    compute:\n        outputs.z = inputs.x\n"
+        "model Composite:\n"
+        "    inputs:\n        x: Index\n"
+        '    config:\n        mode: str = "a"\n'
+        "    outputs:\n        result: Index\n"
+        "    compute:\n"
+        '        if config.mode == "a":\n'
+        "            sub = A(inputs: {x = inputs.x})\n"
+        '        elif config.mode == "b":\n'
+        "            sub = B(inputs: {x = inputs.x})\n"
+        "        else:\n"
+        "            sub = C(inputs: {x = inputs.x})\n"
+        "        end\n"
+        "        outputs.result = sub.outputs.y\n"
+    )
+    with pytest.raises(TwindexCompileError, match="not a declared output field"):
+        compile_source(source)

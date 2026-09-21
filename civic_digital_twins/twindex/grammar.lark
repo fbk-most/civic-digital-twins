@@ -71,7 +71,11 @@ assign_stmt: [NAMESPACE "."] NAME (":" field_type)? "=" expr
 unrolled_assign_stmt: [NAMESPACE "."] NAME "[" NAME "]" "=" expr "for" NAME "in" range_expr
 range_expr: INT ".." INT
 
-if_stmt: "if" expr ":" suite ("else" ":" suite)? "end"
+// elif_clause* keeps N-way static selection flat instead of forcing nested
+// "else: if ...: ... end end" — desugared into nested ir.If by the
+// transformer, so codegen never sees "elif" as a distinct construct.
+if_stmt: "if" expr ":" suite elif_clause* ("else" ":" suite)? "end"
+elif_clause: "elif" expr ":" suite
 suite: stmt+
 
 // --- Expression sublanguage ---------------------------------------------

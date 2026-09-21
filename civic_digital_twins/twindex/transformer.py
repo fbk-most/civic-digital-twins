@@ -16,6 +16,13 @@ def _unescape_string(token: lark.Token) -> str:
     return _ast.literal_eval(str(token))
 
 
+class _ElifClause(typing.NamedTuple):
+    """One ``elif cond: suite`` clause, a transient parse artifact desugared away in ``if_stmt``."""
+
+    cond: ir.Expr
+    body: tuple[ir.Stmt, ...]
+
+
 class TwindexTransformer(lark.Transformer):
     """Bottom-up transform from parse tree to :class:`~.ir.ModelDef`.
 
@@ -169,11 +176,22 @@ class TwindexTransformer(lark.Transformer):
         """Handle a ``then``/``else`` statement group inside ``if_stmt``."""
         return tuple(children)
 
+    def elif_clause(self, children: list) -> _ElifClause:
+        """Handle one ``elif cond: suite`` clause."""
+        cond, body = children
+        return _ElifClause(cond=cond, body=body)
+
     def if_stmt(self, children: list) -> ir.If:
-        """Handle a construction-time ``if``/``else`` branch."""
+        """Handle a construction-time ``if``/``elif``*/``else`` branch, desugared into nested ``ir.If``."""
         cond = children[0]
         then = children[1]
-        orelse = children[2] if len(children) > 2 else ()
+        rest = children[2:]
+        orelse: tuple[ir.Stmt, ...] = ()
+        if rest and not isinstance(rest[-1], _ElifClause):
+            orelse = rest[-1]
+            rest = rest[:-1]
+        for clause in reversed(rest):
+            orelse = (ir.If(cond=clause.cond, then=clause.body, orelse=orelse),)
         return ir.If(cond=cond, then=then, orelse=orelse)
 
     def compute_block(self, children: list) -> tuple[str, object]:
