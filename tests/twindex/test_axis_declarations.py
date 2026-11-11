@@ -142,10 +142,10 @@ def test_axis_declared_twice_is_a_compile_error():
         compile_source(f"axis zone: Set\naxis zone: Set\n{_MODEL}")
 
 
-def test_declaring_time_is_a_compile_error():
-    """``time`` is the built-in axis; a file cannot declare its own."""
-    with pytest.raises(TwindexCompileError, match="'time' is a built-in axis"):
-        compile_source(f"axis time: Time(length=24)\n{_MODEL}")
+def test_time_can_only_be_refined_with_time():
+    """``time`` is built in; a file may refine it, but only as a ``Time`` axis."""
+    with pytest.raises(TwindexCompileError, match=r"'time' axis can only be refined with Time\(\.\.\.\)"):
+        compile_source(f"axis time: Set(length=24)\n{_MODEL}")
 
 
 @pytest.mark.parametrize(

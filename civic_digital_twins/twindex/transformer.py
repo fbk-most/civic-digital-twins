@@ -501,11 +501,31 @@ class TwindexTransformer(lark.Transformer):
         return ir.ShapeDef(name=str(name_tok), axes=axes)
 
     def start(self, children: list) -> tuple[ir.TopDecl, ...]:
-        """Handle a whole compilation unit — axis, shape and model declarations, in source order."""
+        """Handle a whole compilation unit — axis, shape and model declarations, in source order.
+
+        ``time`` is built in, as if declared ``axis time: Time()`` in a file every
+        unit imports; ``axis time: Time(...)`` refines it for this unit, and must
+        come before any shape or model, since every later declaration may use
+        ``time`` (if only through ``Timeseries``).
+        """
         models_seen: set[str] = set()
         # Axes and shapes share one namespace: both are listed inside "<...>".
         spaces_seen: dict[str, str] = {"time": "axis"}
+        time_refined = False
+        shape_or_model_seen = False
         for decl in children:
+            if isinstance(decl, ir.AxisDef) and decl.name == "time":
+                if time_refined:
+                    raise TwindexCompileError("axis 'time' is declared more than once in this compilation unit")
+                if shape_or_model_seen:
+                    raise TwindexCompileError(
+                        "axis 'time' must be declared before any shape or model: it refines the built-in "
+                        "time axis for everything declared after it"
+                    )
+                time_refined = True
+                continue
+            if not isinstance(decl, ir.AxisDef):
+                shape_or_model_seen = True
             if isinstance(decl, (ir.AxisDef, ir.ShapeDef)):
                 kind = "axis" if isinstance(decl, ir.AxisDef) else "shape"
                 previous = spaces_seen.get(decl.name)
@@ -539,8 +559,8 @@ _PARAMETRIC_BOUNDARIES = ("Constant", "Dirichlet", "Neumann")
 def _check_axis_def(axis: ir.AxisDef) -> None:
     """Raise :class:`TwindexCompileError` unless *axis*'s type and parameters are well formed."""
     where = f"axis {axis.name!r}"
-    if axis.name == "time":
-        raise TwindexCompileError(f"{where}: 'time' is a built-in axis and cannot be declared")
+    if axis.name == "time" and axis.type != "Time":
+        raise TwindexCompileError(f"{where}: the built-in 'time' axis can only be refined with Time(...)")
     allowed = _AXIS_TYPE_PARAMS.get(axis.type)
     if allowed is None:
         raise TwindexCompileError(

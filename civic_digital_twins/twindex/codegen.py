@@ -22,6 +22,11 @@ _DT_MODEL_CTORS = frozenset(_TYPE_CTOR.values())  # the field classes imported f
 # dt_model's own classes for the axis set {time} (there is no DistributionTimeseriesIndex).
 _TIMESERIES_CTOR = {"Index": "TimeseriesIndex", "Const": "ConstTimeseriesIndex"}
 _SHAPE_MEMBER = {"Index": 0, "Const": 1, "Distribution": 2}  # position in a named_shape(...) trio
+# `Timeseries`/`ConstTimeseries` are shorthand for `Index<time>`/`Const<time>`, whichever `time` is in scope.
+_TIME_SHORTHAND: dict[str, tuple[str, tuple[str, ...]]] = {
+    "Timeseries": ("Index", ("time",)),
+    "ConstTimeseries": ("Const", ("time",)),
+}
 _SCALAR_ANNOTATION = {"str": "str", "float": "float", "int": "int", "bool": "bool"}
 _NAMESPACE_LABEL = {"inputs": "input", "config": "config", "outputs": "output", "expose": "expose", "fns": "function"}
 _BIN_OPS: dict[str, ast.operator] = {
@@ -132,6 +137,12 @@ class _Spaces:
     maps to dt_model's own ``TimeseriesIndex``/``ConstTimeseriesIndex``.
     The contracts dt_model generates compare axis sets, so values are
     interchangeable at runtime across all of these whenever their axes match.
+
+    ``time`` is dt_model's ``TIME_AXIS`` unless the unit refines it
+    (``axis time: Time(length=...)``): then ``time`` is that declared axis,
+    bound to the module's own ``TIME_AXIS``, and — like any declared axis —
+    no longer matches dt_model's timeseries classes, so ``<time>`` gets
+    classes over the refined axis.
     """
 
     def __init__(self) -> None:
@@ -140,9 +151,12 @@ class _Spaces:
         self._shape_classes: dict[str, tuple[str, str, str]] = {}  # shape name -> (plain, const, dist) names
         self._anonymous: dict[frozenset[str], tuple[str, str, str]] = {}  # axis set -> private trio names
         self._pending: list[ast.stmt] = []
+        self._time_refined = False
         self.dt_model_names: set[str] = set()
 
     def declare_axis(self, name: str) -> None:
+        if name == "time":
+            self._time_refined = True
         self._axes.add(name)
 
     def resolve(self, names: tuple[str, ...], where: str) -> tuple[str, ...]:
@@ -193,9 +207,8 @@ class _Spaces:
         return self._axis_ref(name)
 
     def _axis_ref(self, name: str) -> ast.expr:
-        if name == "time":
+        if name == "time" and not self._time_refined:
             self.dt_model_names.add("TIME_AXIS")
-            return ast.Name("TIME_AXIS", ctx=ast.Load())
         return ast.Name(_axis_variable(name), ctx=ast.Load())
 
     def _named_shape(self, prefix: str, variables: tuple[str, str, str], axes: tuple[str, ...]) -> ast.stmt:
@@ -223,7 +236,7 @@ class _Spaces:
         if len(names) == 1 and names[0] in self._shape_classes:
             return self._shape_classes[names[0]][_SHAPE_MEMBER[kind]]
         key = frozenset(axes)
-        if key == {"time"} and kind in _TIMESERIES_CTOR:
+        if key == {"time"} and kind in _TIMESERIES_CTOR and not self._time_refined:
             return _TIMESERIES_CTOR[kind]
         variables = self._anonymous.get(key)
         if variables is None:
@@ -620,6 +633,8 @@ class _Codegen:
 
     def _ctor_for(self, kind: str, axes: tuple[str, ...] | None, name: str) -> str:
         """Return the class a field of type ``kind`` (``kind<axes>`` when *axes* is given) compiles to."""
+        if axes is None and kind in _TIME_SHORTHAND:
+            kind, axes = _TIME_SHORTHAND[kind]
         if axes is None:
             return _TYPE_CTOR[kind]
         return self._spaces.ctor(kind, axes, f"model {self.model.name!r}, field {name!r}")
@@ -948,6 +963,9 @@ def _check_module_names(decls: tuple[ir.TopDecl, ...]) -> None:
     """Raise :class:`TwindexCompileError` if two declarations would bind the same module-level Python name."""
     bound: dict[str, str] = {name: "a built-in name" for name in _RESERVED_MODULE_NAMES}
     for decl in decls:
+        if isinstance(decl, ir.AxisDef) and decl.name == "time":
+            bound["TIME_AXIS"] = "axis 'time'"  # the unit's refined time axis replaces dt_model's TIME_AXIS
+            continue
         if isinstance(decl, ir.AxisDef):
             py_names, what = (_axis_variable(decl.name),), f"axis {decl.name!r}"
         elif isinstance(decl, ir.ShapeDef):
