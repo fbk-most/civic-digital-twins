@@ -16,6 +16,10 @@ def _unescape_string(token: lark.Token) -> str:
     return _ast.literal_eval(str(token))
 
 
+# A parsed field type: (kind, Index[N] size or None, "<...>" names or None).
+_FieldType = tuple[str, int | None, tuple[str, ...] | None]
+
+
 class _ElifClause(typing.NamedTuple):
     """One ``elif cond: suite`` clause, a transient parse artifact desugared away in ``if_stmt``."""
 
@@ -32,38 +36,65 @@ class TwindexTransformer(lark.Transformer):
 
     # -- inputs/outputs/expose field declarations ---------------------------
 
-    def index_array_type(self, children: list) -> tuple[str, int]:
+    def index_array_type(self, children: list) -> _FieldType:
         """Handle the ``Index[N]`` fixed-size sugar."""
-        return ("Index", int(children[0]))
+        return ("Index", int(children[0]), None)
 
-    def index_type(self, children: list) -> tuple[str, None]:
+    def index_type(self, children: list) -> _FieldType:
         """Handle a bare ``Index`` field type."""
-        return ("Index", None)
+        return ("Index", None, None)
 
-    def timeseries_type(self, children: list) -> tuple[str, None]:
+    def timeseries_type(self, children: list) -> _FieldType:
         """Handle the ``Timeseries`` field type alias for ``TimeseriesIndex``."""
-        return ("Timeseries", None)
+        return ("Timeseries", None, None)
 
-    def distribution_type(self, children: list) -> tuple[str, None]:
+    def distribution_type(self, children: list) -> _FieldType:
         """Handle the ``Distribution`` field type alias for ``DistributionIndex``."""
-        return ("Distribution", None)
+        return ("Distribution", None, None)
 
-    def categorical_type(self, children: list) -> tuple[str, None]:
+    def categorical_type(self, children: list) -> _FieldType:
         """Handle the ``Categorical`` field type alias for ``CategoricalIndex``."""
-        return ("Categorical", None)
+        return ("Categorical", None, None)
 
-    def const_type(self, children: list) -> tuple[str, None]:
+    def const_type(self, children: list) -> _FieldType:
         """Handle the ``Const`` field type alias for ``ConstIndex``."""
-        return ("Const", None)
+        return ("Const", None, None)
 
-    def const_timeseries_type(self, children: list) -> tuple[str, None]:
+    def const_timeseries_type(self, children: list) -> _FieldType:
         """Handle the ``ConstTimeseries`` field type alias for ``ConstTimeseriesIndex``."""
-        return ("ConstTimeseries", None)
+        return ("ConstTimeseries", None, None)
+
+    def axis_set(self, children: list) -> tuple[str, ...]:
+        """Handle ``<a, b, ...>`` — axis and shape names, each listed at most once."""
+        names = tuple(str(tok) for tok in children)
+        duplicates = sorted({name for name in names if names.count(name) > 1})
+        if duplicates:
+            raise TwindexCompileError(f"<{', '.join(names)}>: {', '.join(duplicates)} listed more than once")
+        return names
+
+    def index_shaped_type(self, children: list) -> _FieldType:
+        """Handle ``Index<a, b>`` — one index carrying the listed axes."""
+        return ("Index", None, children[0])
+
+    def distribution_shaped_type(self, children: list) -> _FieldType:
+        """Handle ``Distribution<a, b>`` — a grid of independent draws over the listed axes."""
+        return ("Distribution", None, children[0])
+
+    def const_shaped_type(self, children: list) -> _FieldType:
+        """Handle ``Const<a, b>`` — a constant array over the listed axes."""
+        return ("Const", None, children[0])
+
+    def categorical_shaped_type(self, children: list) -> _FieldType:
+        """Reject ``Categorical<...>``: dt_model's categorical indexes carry no axes."""
+        raise TwindexCompileError(
+            f"Categorical<{', '.join(children[0])}>: categorical values cannot carry axes yet "
+            f"(dt_model's CategoricalIndex has no axes)"
+        )
 
     def field_decl(self, children: list) -> list[ir.Field]:
         """Expand one ``name1, name2: Type`` declaration into one :class:`~.ir.Field` per name."""
-        *name_tokens, (type_name, size) = children
-        return [ir.Field(name=str(tok), type=type_name, size=size) for tok in name_tokens]
+        *name_tokens, (type_name, size, axes) = children
+        return [ir.Field(name=str(tok), type=type_name, size=size, axes=axes) for tok in name_tokens]
 
     @staticmethod
     def _flatten_fields(field_decls: list) -> tuple[ir.Field, ...]:
@@ -153,11 +184,11 @@ class TwindexTransformer(lark.Transformer):
         """Handle ``name = expr`` (scratch) and ``outputs./expose.name[: Type] = expr`` (declared field)."""
         namespace_tok, name_tok, *rest = children
         if len(rest) == 2:
-            (type_name, _size), value = rest
+            (type_name, _size, axes), value = rest
         else:
-            type_name, value = None, rest[0]
+            type_name, axes, value = None, None, rest[0]
         namespace = str(namespace_tok) if namespace_tok is not None else None
-        return ir.Assign(namespace=namespace, name=str(name_tok), type=type_name, value=value)
+        return ir.Assign(namespace=namespace, name=str(name_tok), type=type_name, value=value, axes=axes)
 
     def unrolled_assign_stmt(self, children: list) -> ir.UnrolledAssign:
         """Handle ``[outputs./expose.]name[e] = expr for e in start..stop``, a fixed-size unrolled assignment."""
@@ -454,15 +485,28 @@ class TwindexTransformer(lark.Transformer):
         _check_axis_def(axis)
         return axis
 
+    def shape_def(self, children: list) -> ir.ShapeDef:
+        """Handle ``shape NAME = <a, b, ...>``."""
+        name_tok, axes = children
+        return ir.ShapeDef(name=str(name_tok), axes=axes)
+
     def start(self, children: list) -> tuple[ir.TopDecl, ...]:
-        """Handle a whole compilation unit — axis and model declarations, in source order."""
+        """Handle a whole compilation unit — axis, shape and model declarations, in source order."""
         models_seen: set[str] = set()
-        axes_seen: set[str] = set()
+        # Axes and shapes share one namespace: both are listed inside "<...>".
+        spaces_seen: dict[str, str] = {"time": "axis"}
         for decl in children:
-            if isinstance(decl, ir.AxisDef):
-                if decl.name in axes_seen:
-                    raise TwindexCompileError(f"axis {decl.name!r} is declared more than once in this compilation unit")
-                axes_seen.add(decl.name)
+            if isinstance(decl, (ir.AxisDef, ir.ShapeDef)):
+                kind = "axis" if isinstance(decl, ir.AxisDef) else "shape"
+                previous = spaces_seen.get(decl.name)
+                if previous == kind:
+                    raise TwindexCompileError(
+                        f"{kind} {decl.name!r} is declared more than once in this compilation unit"
+                    )
+                if previous is not None:
+                    article = "an" if previous == "axis" else "a"
+                    raise TwindexCompileError(f"{kind} {decl.name!r} has the same name as {article} {previous}")
+                spaces_seen[decl.name] = kind
             else:
                 if decl.name in models_seen:
                     raise TwindexCompileError(f"model {decl.name!r} is defined more than once in this compilation unit")

@@ -18,6 +18,10 @@ _TYPE_CTOR = {
     "Const": "ConstIndex",
     "ConstTimeseries": "ConstTimeseriesIndex",
 }
+_DT_MODEL_CTORS = frozenset(_TYPE_CTOR.values())  # the field classes imported from dt_model, not generated
+# dt_model's own classes for the axis set {time} (there is no DistributionTimeseriesIndex).
+_TIMESERIES_CTOR = {"Index": "TimeseriesIndex", "Const": "ConstTimeseriesIndex"}
+_SHAPE_MEMBER = {"Index": 0, "Const": 1, "Distribution": 2}  # position in a named_shape(...) trio
 _SCALAR_ANNOTATION = {"str": "str", "float": "float", "int": "int", "bool": "bool"}
 _NAMESPACE_LABEL = {"inputs": "input", "config": "config", "outputs": "output", "expose": "expose", "fns": "function"}
 _BIN_OPS: dict[str, ast.operator] = {
@@ -115,10 +119,129 @@ class _Scope:
         )
 
 
+class _Spaces:
+    """The axes and shapes declared so far in a compilation unit, and the shape classes generated for them.
+
+    A shape names a space of the model: two shapes may carry the same axes
+    and still name different concepts, so each declared shape has its own
+    ``named_shape(...)`` trio, named after it. A field type naming exactly
+    one shape (``Index<Pollution>``) uses that shape's classes. Any other
+    angle-bracket list (``Index<zone, time>``, ``Index<Pollution, euro>``)
+    is anonymous: it uses a private trio per distinct axis set, emitted
+    before the first model that needs it — except the set ``{time}``, which
+    maps to dt_model's own ``TimeseriesIndex``/``ConstTimeseriesIndex``.
+    The contracts dt_model generates compare axis sets, so values are
+    interchangeable at runtime across all of these whenever their axes match.
+    """
+
+    def __init__(self) -> None:
+        self._axes: set[str] = {"time"}
+        self._shapes: dict[str, tuple[str, ...]] = {}  # shape name -> its axis names, in resolution order
+        self._shape_classes: dict[str, tuple[str, str, str]] = {}  # shape name -> (plain, const, dist) names
+        self._anonymous: dict[frozenset[str], tuple[str, str, str]] = {}  # axis set -> private trio names
+        self._pending: list[ast.stmt] = []
+        self.dt_model_names: set[str] = set()
+
+    def declare_axis(self, name: str) -> None:
+        self._axes.add(name)
+
+    def resolve(self, names: tuple[str, ...], where: str) -> tuple[str, ...]:
+        """Expand axis and shape *names* into their axis names, in order.
+
+        The names must contribute disjoint axes: ``<ZoneTime, Fleet>`` with
+        both containing ``zone``, or ``<ZoneTime, zone>``, is a compile
+        error rather than a silent union — combining two spaces that share
+        an axis (e.g. an origin and a destination over the same ``zone``)
+        rarely means a single shared axis.
+        """
+        source: dict[str, str] = {}  # axis name -> the listed name that contributed it
+        for position, name in enumerate(names):
+            if name in self._shapes:
+                members = self._shapes[name]
+            elif name in self._axes:
+                members = (name,)
+            else:
+                raise TwindexCompileError(f"{where}: {name!r} is not an axis or shape declared before this point")
+            shared = [axis for axis in members if axis in source]
+            if shared:
+                axis = shared[0]
+                if source[axis] == axis:  # a bare axis listed earlier, now inside a shape: drop the bare axis
+                    problem = f"{name} contains axis {axis!r}, already listed"
+                    fixed = [n for n in names if n != axis]
+                else:  # replace the later name by the axes it adds
+                    if name == axis:
+                        problem = f"axis {axis!r} is already in {source[axis]}"
+                    else:
+                        problem = f"{source[axis]} and {name} both contain axis {axis!r}"
+                    rest = [m for m in members if m not in source]
+                    if not rest and name != axis:  # e.g. <Origin, Destination>, both over zone
+                        raise TwindexCompileError(
+                            f"{where}: {problem}, and {name} adds no other axis; a value carries each axis "
+                            f"once, so combining both spaces needs distinct axes (e.g. one per role)"
+                        )
+                    fixed = [*names[:position], *rest, *names[position + 1 :]]
+                raise TwindexCompileError(f"{where}: {problem}; list each axis once, e.g. <{', '.join(fixed)}>")
+            source.update(dict.fromkeys(members, name))
+        return tuple(source)
+
+    def _axis_ref(self, name: str) -> ast.expr:
+        if name == "time":
+            self.dt_model_names.add("TIME_AXIS")
+            return ast.Name("TIME_AXIS", ctx=ast.Load())
+        return ast.Name(_axis_variable(name), ctx=ast.Load())
+
+    def _named_shape(self, prefix: str, variables: tuple[str, str, str], axes: tuple[str, ...]) -> ast.stmt:
+        self.dt_model_names.add("named_shape")
+        return ast.Assign(
+            targets=[ast.Tuple(elts=[ast.Name(v, ctx=ast.Store()) for v in variables], ctx=ast.Store())],
+            value=ast.Call(
+                func=ast.Name("named_shape", ctx=ast.Load()),
+                args=[ast.Constant(prefix), ast.Tuple(elts=[self._axis_ref(a) for a in axes], ctx=ast.Load())],
+                keywords=[],
+            ),
+        )
+
+    def declare_shape(self, shape: ir.ShapeDef) -> ast.stmt:
+        """Register *shape* and compile it to its ``named_shape(...)`` assignment."""
+        axes = self.resolve(shape.axes, f"shape {shape.name!r}")
+        variables = _shape_variables(shape.name)
+        self._shapes[shape.name] = axes
+        self._shape_classes[shape.name] = variables
+        return self._named_shape(shape.name, variables, axes)
+
+    def ctor(self, kind: str, names: tuple[str, ...], where: str) -> str:
+        """Return the class a ``kind<names>`` field compiles to (``kind``: Index, Const or Distribution)."""
+        axes = self.resolve(names, where)
+        if len(names) == 1 and names[0] in self._shape_classes:
+            return self._shape_classes[names[0]][_SHAPE_MEMBER[kind]]
+        key = frozenset(axes)
+        if key == {"time"} and kind in _TIMESERIES_CTOR:
+            return _TIMESERIES_CTOR[kind]
+        variables = self._anonymous.get(key)
+        if variables is None:
+            prefix = "".join(axis[:1].upper() + axis[1:] for axis in sorted(axes))
+            plain, const, dist = _shape_variables(prefix)
+            variables = (f"_{plain}", f"_{const}", f"_{dist}")
+            self._anonymous[key] = variables
+            self._pending.append(self._named_shape(prefix, variables, tuple(sorted(axes))))
+        return variables[_SHAPE_MEMBER[kind]]
+
+    def take_pending(self) -> list[ast.stmt]:
+        """Return (and forget) the derived-shape assignments created since the last call."""
+        pending, self._pending = self._pending, []
+        return pending
+
+
+def _shape_variables(prefix: str) -> tuple[str, str, str]:
+    """Names of the (plain, const, distribution) classes ``named_shape(prefix, ...)`` returns."""
+    return (f"{prefix}Index", f"Const{prefix}Index", f"Distribution{prefix}Index")
+
+
 class _Codegen:
-    def __init__(self, model: ir.ModelDef, known_models: dict[str, ir.ModelDef]) -> None:
+    def __init__(self, model: ir.ModelDef, known_models: dict[str, ir.ModelDef], spaces: _Spaces) -> None:
         self.model = model
         self.known_models = known_models  # models defined earlier in this compilation unit (submodule_call targets)
+        self._spaces = spaces
         self._needs_graph = False
         self._used_ctors: set[str] = set()
         self._field_type = {f.name: f for f in (*model.outputs, *model.expose)}
@@ -470,12 +593,18 @@ class _Codegen:
 
     # -- compute() statements --------------------------------------------------------
 
-    def _wrap_ctor_for(self, name: str, inline_type: str | None) -> str | None:
+    def _ctor_for(self, kind: str, axes: tuple[str, ...] | None, name: str) -> str:
+        """Return the class a field of type ``kind`` (``kind<axes>`` when *axes* is given) compiles to."""
+        if axes is None:
+            return _TYPE_CTOR[kind]
+        return self._spaces.ctor(kind, axes, f"model {self.model.name!r}, field {name!r}")
+
+    def _wrap_ctor_for(self, name: str, inline_type: str | None, inline_axes: tuple[str, ...] | None) -> str | None:
         if inline_type is not None:
-            return _TYPE_CTOR[inline_type]
+            return self._ctor_for(inline_type, inline_axes, name)
         field = self._field_type.get(name)
         if field is not None:
-            return _TYPE_CTOR[field.type]
+            return self._ctor_for(field.type, field.axes, name)
         return None
 
     def _compile_stmt(self, stmt: ir.Stmt, scope: _Scope) -> ast.stmt:
@@ -485,7 +614,7 @@ class _Codegen:
             if isinstance(stmt.value, ir.SubmoduleCall):
                 scope.submodule_types[stmt.name] = frozenset({stmt.value.model_name})
                 scope.ever_submodule_names.add(stmt.name)
-            ctor = self._wrap_ctor_for(stmt.name, stmt.type)
+            ctor = self._wrap_ctor_for(stmt.name, stmt.type, stmt.axes)
             if ctor is not None:
                 self._used_ctors.add(ctor)
                 rhs: ast.expr = ast.Call(
@@ -565,7 +694,7 @@ class _Codegen:
     def _field_classdef(self, class_name: str, decorator: str, fields: tuple[ir.Field, ...]) -> ast.ClassDef:
         body: list[ast.stmt] = []
         for f in fields:
-            ctor = _TYPE_CTOR[f.type]
+            ctor = self._ctor_for(f.type, f.axes, f.name)
             self._used_ctors.add(ctor)
             annotation: ast.expr
             if f.size is not None:
@@ -728,7 +857,7 @@ class _Codegen:
         populated as a side effect of compiling ``compute()``.
         """
         model = self.model
-        names = {"Model", "define", "inputs", "outputs", *sorted(self._used_ctors)}
+        names = {"Model", "define", "inputs", "outputs", *(self._used_ctors & _DT_MODEL_CTORS)}
         if model.expose:
             names.add("expose")
         if model.config:
@@ -749,8 +878,8 @@ def _format_with_ruff(source: str) -> str:
 
 
 _AXIS_TYPE_CTOR = {"Set": "SetType", "Sequence": "SequenceType", "Time": "TimeType", "Space": "SpaceType"}
-# Python names the generated module may bind or import at module level besides its axes and models.
-_RESERVED_MODULE_NAMES = frozenset({"TIME_AXIS"})
+# Python names the generated module may import from dt_model, which no declaration may rebind.
+_RESERVED_MODULE_NAMES = frozenset({"TIME_AXIS", "DomainAxis", "named_shape", *_DT_MODEL_CTORS})
 
 
 def _axis_variable(name: str) -> str:
@@ -795,14 +924,17 @@ def _check_module_names(decls: tuple[ir.TopDecl, ...]) -> None:
     bound: dict[str, str] = {name: "a built-in name" for name in _RESERVED_MODULE_NAMES}
     for decl in decls:
         if isinstance(decl, ir.AxisDef):
-            py_name, what = _axis_variable(decl.name), f"axis {decl.name!r}"
+            py_names, what = (_axis_variable(decl.name),), f"axis {decl.name!r}"
+        elif isinstance(decl, ir.ShapeDef):
+            py_names, what = _shape_variables(decl.name), f"shape {decl.name!r}"
         else:
-            py_name, what = decl.name, f"model {decl.name!r}"
-        if py_name in bound:
-            raise TwindexCompileError(
-                f"{what} compiles to the Python name {py_name!r}, already used by {bound[py_name]}"
-            )
-        bound[py_name] = what
+            py_names, what = (decl.name,), f"model {decl.name!r}"
+        for py_name in py_names:
+            if py_name in bound:
+                raise TwindexCompileError(
+                    f"{what} compiles to the Python name {py_name!r}, already used by {bound[py_name]}"
+                )
+            bound[py_name] = what
 
 
 def generate(decls: tuple[ir.TopDecl, ...]) -> str:
@@ -812,23 +944,32 @@ def generate(decls: tuple[ir.TopDecl, ...]) -> str:
     same file (or list of files) is the whole compilation unit, so a
     submodule reference (``SubModel(...)`` in ``compute:``) resolves to an
     ordinary same-module class reference, no import needed. Each axis
-    becomes a module-level ``DomainAxis`` (see :func:`_axis_variable`), which
+    becomes a module-level ``DomainAxis`` (see :func:`_axis_variable`), and
+    each shape its ``named_shape(...)`` classes (see :class:`_Spaces`), which
     code building the models' inputs can import alongside the models.
     """
     _check_module_names(decls)
     known_models: dict[str, ir.ModelDef] = {}
+    spaces = _Spaces()
     module_decls: list[ast.stmt] = []
     dt_model_names: set[str] = set()
     needs_graph = False
     for decl in decls:
         if isinstance(decl, ir.AxisDef):
+            spaces.declare_axis(decl.name)
             module_decls.append(_axis_assign(decl, dt_model_names))
             continue
-        codegen = _Codegen(decl, known_models)
-        module_decls.append(codegen.build_classdef())
+        if isinstance(decl, ir.ShapeDef):
+            module_decls.append(spaces.declare_shape(decl))
+            continue
+        codegen = _Codegen(decl, known_models, spaces)
+        classdef = codegen.build_classdef()
+        module_decls.extend(spaces.take_pending())  # derived shapes this model needs, defined just before it
+        module_decls.append(classdef)
         dt_model_names |= codegen.dt_model_import_names()
         needs_graph = needs_graph or codegen.needs_graph
         known_models[decl.name] = decl
+    dt_model_names |= spaces.dt_model_names
 
     module_body: list[ast.stmt] = [
         ast.ImportFrom(

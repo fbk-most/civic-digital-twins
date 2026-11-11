@@ -11,11 +11,12 @@ import dataclasses
 
 @dataclasses.dataclass(frozen=True)
 class Field:
-    """One ``inputs``/``outputs``/``expose`` field: ``name: Type`` or ``name: Index[size]``."""
+    """One ``inputs``/``outputs``/``expose`` field: ``name: Type``, ``name: Index[size]`` or ``name: Type<a, b>``."""
 
     name: str
-    type: str  # "Index" | "Timeseries" | "Distribution"
+    type: str  # "Index" | "Timeseries" | "Distribution" | "Categorical" | "Const" | "ConstTimeseries"
     size: int | None = None  # set only for the "Index[N]" fixed-size sugar
+    axes: tuple[str, ...] | None = None  # the axis/shape names inside "<...>", as written
 
 
 @dataclasses.dataclass(frozen=True)
@@ -198,8 +199,9 @@ class Assign(Stmt):
 
     namespace: str | None  # None for a scratch local; "outputs" | "expose" otherwise
     name: str
-    type: str | None  # explicit inline type, if given ("Index" | "Timeseries" | "Distribution")
+    type: str | None  # explicit inline type, if given ("Index" | "Timeseries" | "Distribution" | ...)
     value: Expr
+    axes: tuple[str, ...] | None = None  # the inline type's "<...>" names, as written
 
 
 @dataclasses.dataclass(frozen=True)
@@ -246,6 +248,14 @@ class AxisDef:
     params: tuple[tuple[str, AxisParam], ...] = ()  # in source order
 
 
+@dataclasses.dataclass(frozen=True)
+class ShapeDef:
+    """A file-level ``shape NAME = <a, b, ...>`` declaration: a named axis set."""
+
+    name: str
+    axes: tuple[str, ...]  # axis and shape names, as written
+
+
 # --- Top-level model -----------------------------------------------------------
 
 
@@ -262,4 +272,4 @@ class ModelDef:
     compute: tuple[Stmt, ...] = ()
 
 
-TopDecl = AxisDef | ModelDef
+TopDecl = AxisDef | ShapeDef | ModelDef

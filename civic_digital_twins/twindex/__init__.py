@@ -26,8 +26,8 @@ __all__ = [
 def compile_source(source: str) -> str:
     """Compile Twindex *source* (a ``.twx`` file's contents) into Python source.
 
-    *source* is a sequence of ``axis NAME: ...`` and ``model NAME: ...``
-    declarations; a later model may reference an earlier one as a submodule
+    *source* is a sequence of ``axis NAME: ...``, ``shape NAME = <...>`` and
+    ``model NAME: ...`` declarations; a later model may reference an earlier one as a submodule
     (see the ``compute:`` grammar), never a later one.
     """
     tree = parse(source)
