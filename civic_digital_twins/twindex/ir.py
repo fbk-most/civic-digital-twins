@@ -174,11 +174,12 @@ class ListLit(Expr):
 
 @dataclasses.dataclass(frozen=True)
 class MethodCall(Expr):
-    """``expr.method(...)`` — any other zero/one-arg ``GenericIndex`` reduction or axis op."""
+    """``expr.method(..., axis=axes.NAME)`` — a ``GenericIndex`` reduction or per-axis operator."""
 
     value: Expr
     method: str
     args: tuple[Expr, ...] = ()
+    axis: str | None = None  # the axes.NAME argument; None when omitted (a compile error)
 
 
 @dataclasses.dataclass(frozen=True)

@@ -94,7 +94,7 @@ def test_const_timeseries_output_avoids_orphaned_placeholder_when_composed():
         "    outputs:\n        total: Index\n"
         "    compute:\n"
         "        sub = Sub(inputs: {x = inputs.x})\n"
-        "        outputs.total = sub.outputs.c.sum()\n"
+        "        outputs.total = sub.outputs.c.sum(axis=axes.time)\n"
     )
     namespace = _exec_module(compile_source(source))
     Composite = namespace["Composite"]

@@ -184,6 +184,14 @@ class _Spaces:
             source.update(dict.fromkeys(members, name))
         return tuple(source)
 
+    def axis_ref(self, name: str, where: str) -> ast.expr:
+        """Compile ``axes.NAME`` — a declared axis or the built-in ``time`` — to its Python object."""
+        if name in self._shapes:
+            raise TwindexCompileError(f"{where}: {name!r} is a shape, not an axis; name one of its axes")
+        if name not in self._axes:
+            raise TwindexCompileError(f"{where}: {name!r} is not an axis declared before this point")
+        return self._axis_ref(name)
+
     def _axis_ref(self, name: str) -> ast.expr:
         if name == "time":
             self.dt_model_names.add("TIME_AXIS")
@@ -434,13 +442,7 @@ class _Codegen:
                 keywords=[],
             )
         if isinstance(expr, ir.MethodCall):
-            return ast.Call(
-                func=ast.Attribute(
-                    value=self._compile_expr(expr.value, scope, bitwise=bitwise), attr=expr.method, ctx=ast.Load()
-                ),
-                args=[self._compile_expr(a, scope, bitwise=bitwise) for a in expr.args],
-                keywords=[],
-            )
+            return self._compile_method_call(expr, scope, bitwise=bitwise)
         if isinstance(expr, ir.Infinity):
             return ast.Call(func=ast.Name("float", ctx=ast.Load()), args=[ast.Constant("inf")], keywords=[])
         if isinstance(expr, ir.ListLit):
@@ -454,6 +456,29 @@ class _Codegen:
         # Every ir.Expr subtype has a case above; unreachable unless a new one is
         # added without a matching branch here.
         raise TwindexCompileError(f"unsupported expression node: {expr!r}")  # pragma: no cover
+
+    def _compile_method_call(self, expr: ir.MethodCall, scope: _Scope, *, bitwise: bool) -> ast.expr:
+        """Compile ``x.method(..., axis=axes.NAME)``, every argument passed by keyword.
+
+        Keywords, not positions: ``Index.quantile(q, axis)`` and
+        ``graph.Node.quantile(axis, q)`` (likewise ``shift``/``roll``/``diff``)
+        order their parameters differently, and the operand may be either.
+        """
+        where = f"model {self.model.name!r}"
+        if expr.axis is None:
+            args = "q, " if expr.method == "quantile" else ""
+            raise TwindexCompileError(
+                f"{where}: .{expr.method}() needs the axis it works along, e.g. .{expr.method}({args}axis=axes.time)"
+            )
+        keywords = [ast.keyword(arg="q", value=self._compile_expr(a, scope, bitwise=bitwise)) for a in expr.args]
+        keywords.append(ast.keyword(arg="axis", value=self._spaces.axis_ref(expr.axis, where)))
+        return ast.Call(
+            func=ast.Attribute(
+                value=self._compile_expr(expr.value, scope, bitwise=bitwise), attr=expr.method, ctx=ast.Load()
+            ),
+            args=[],
+            keywords=keywords,
+        )
 
     def _compile_sum_for(self, expr: ir.SumFor, scope: _Scope) -> ast.expr:
         if expr.stop <= expr.start:

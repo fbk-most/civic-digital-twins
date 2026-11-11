@@ -40,7 +40,7 @@ def _exec_module(source: str) -> dict:
 
 
 def test_traffic_model_matches_the_real_bologna_model() -> None:
-    """Twindex's `.sum()` and two `call`s reproduce the real TrafficModel's ratios/totals."""
+    """Twindex's `.sum(axis=axes.time)` and two `call`s reproduce the real TrafficModel's ratios/totals."""
     generated_source = compile_source((_FIXTURES / "bologna_traffic_model.twx").read_text())
     GeneratedTrafficModel = _exec_module(generated_source)["BolognaTrafficModel"]
 
@@ -153,7 +153,7 @@ _INFLOW_EXPOSE = (
 
 
 def test_inflow_model_matches_the_real_bologna_model() -> None:
-    """Twindex's literal constant tables/piecewise/`.sum()` reproduce InflowModel exactly."""
+    """Twindex's literal constant tables/piecewise/`.sum(axis=axes.time)` reproduce InflowModel exactly."""
     generated_source = compile_source((_FIXTURES / "bologna_inflow_model.twx").read_text())
     GeneratedInflowModel = _exec_module(generated_source)["BolognaInflowModel"]
 

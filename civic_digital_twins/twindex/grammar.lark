@@ -153,9 +153,11 @@ suite: stmt+
 ?power: postfix "**" unary               -> pow_op
       | postfix
 
-// Every GenericIndex reduction/axis-op, plus `quantile(q)` (the one method
-// taking an extra scalar param). Every call here always uses the library's
-// own default `axis`/`periods`/`fill_value`, never overriding them.
+// Every GenericIndex reduction/axis-op, plus `quantile(q, ...)` (the one
+// method taking an extra scalar param). Each names the axis it works along,
+// `axis=axes.NAME`; the grammar also accepts a call without it, so that
+// codegen can report the missing axis as a compile error rather than a parse
+// error. `periods`/`fill_value` keep the library defaults.
 //
 // Explicit priority (matching NAMESPACE's own ".2" below): a multi-alternative
 // keyword terminal needs one for the contextual lexer to scope a nested
@@ -164,9 +166,18 @@ suite: stmt+
 METHOD_NAME.2: "sum" | "mean" | "min" | "max" | "std" | "var" | "median" | "prod" | "any" | "all" | "count_nonzero"
              | "shift" | "roll" | "diff" | "cumulative"
 
+// `sub.outputs.x` / `sub.expose.x` (read a field off a submodule instance)
+// is a postfix continuation too: after `NAME "."`, the next token —
+// NAMESPACE or a method name — decides, so `local.sum(...)` and
+// `sub.outputs.x` both parse.
 ?postfix: atom
-        | postfix "." METHOD_NAME "(" ")"     -> method_call
-        | postfix "." "quantile" "(" expr ")" -> quantile_call
+        | postfix "." METHOD_NAME "(" [axis_arg] ")"            -> method_call
+        | postfix "." "quantile" "(" expr ["," axis_arg] ")"    -> quantile_call
+        | postfix "." NAMESPACE "." NAME                        -> submodule_attr_expr
+
+// axis=axes.NAME — the axis a reduction or per-axis operator works along;
+// `axes.` is the namespace of declared axes, plus the built-in `time`.
+axis_arg: "axis" "=" "axes" "." NAME
 
 ?atom: NUMBER                            -> number
      | ESCAPED_STRING                    -> string
@@ -182,7 +193,6 @@ METHOD_NAME.2: "sum" | "mean" | "min" | "max" | "std" | "var" | "median" | "prod
      | call_expr
      | list_expr
      | submodule_call
-     | submodule_attr_expr
      | NAME                              -> name_ref
      | "(" expr ")"
 
@@ -210,12 +220,6 @@ submodule_groups: submodule_group ("," submodule_group)*
 submodule_group: NAMESPACE ":" "{" [group_bindings] "}"
 group_bindings: group_binding ("," group_binding)*
 group_binding: NAME "=" expr
-
-// sub.outputs.x / sub.expose.x — read a field off a submodule instance.
-// Unambiguous despite NAMESPACE being reserved elsewhere: a bare NAME is
-// never otherwise followed by ".", so this is a new, distinct continuation,
-// not a conflict with attr_expr (which never has a NAME before NAMESPACE).
-submodule_attr_expr: NAME "." NAMESPACE "." NAME
 
 index_expr: [NAMESPACE "."] NAME "[" index_key "]"
 ?index_key: NAME -> index_var

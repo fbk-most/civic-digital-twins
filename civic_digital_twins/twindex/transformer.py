@@ -342,15 +342,19 @@ class TwindexTransformer(lark.Transformer):
         args = children[1] if len(children) > 1 and children[1] is not None else ()
         return ir.CallExpr(name=str(name_tok), args=tuple(args))
 
+    def axis_arg(self, children: list) -> str:
+        """Handle ``axis=axes.NAME``, returning the axis name."""
+        return str(children[0])
+
     def method_call(self, children: list) -> ir.Expr:
-        """Handle any other zero-arg reduction/axis-op, e.g. ``expr.mean()``, ``expr.shift()``."""
-        value, method_tok = children
-        return ir.MethodCall(value=value, method=str(method_tok))
+        """Handle a reduction/axis-op, e.g. ``expr.mean(axis=axes.time)``, ``expr.shift(axis=axes.time)``."""
+        value, method_tok, axis = children
+        return ir.MethodCall(value=value, method=str(method_tok), axis=axis)
 
     def quantile_call(self, children: list) -> ir.Expr:
-        """Handle ``expr.quantile(q)``."""
-        value, q = children
-        return ir.MethodCall(value=value, method="quantile", args=(q,))
+        """Handle ``expr.quantile(q, axis=axes.NAME)``."""
+        value, q, axis = children
+        return ir.MethodCall(value=value, method="quantile", args=(q,), axis=axis)
 
     def list_expr(self, children: list) -> ir.Expr:
         """Handle a literal constant table, e.g. ``[0.059, 0.012, ...]``."""
@@ -401,8 +405,14 @@ class TwindexTransformer(lark.Transformer):
 
     def submodule_attr_expr(self, children: list) -> ir.Expr:
         """Handle ``sub.outputs.x`` / ``sub.expose.x``, a read off a submodule instance."""
-        var_tok, namespace_tok, name_tok = children
+        value, namespace_tok, name_tok = children
         namespace = str(namespace_tok)
+        if not isinstance(value, ir.NameRef):
+            raise TwindexCompileError(
+                f"'.{namespace}.{name_tok}' can only be read off a submodule instance (a local assigned "
+                f"`Sub(...)`), not off an expression"
+            )
+        var_tok = value.name
         if namespace not in ("outputs", "expose"):
             raise TwindexCompileError(
                 f"'{var_tok}.{namespace}.{name_tok}' — only '.outputs.' or '.expose.' can be "

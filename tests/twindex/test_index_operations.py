@@ -1,4 +1,4 @@
-"""Tests for GenericIndex reduction/axis-op postfix methods beyond `.sum()` (already covered elsewhere)."""
+"""Tests for every GenericIndex reduction/axis-op postfix method, along the built-in `time` axis."""
 
 # SPDX-License-Identifier: Apache-2.0
 
@@ -32,18 +32,18 @@ def _make_model(method_call: str, result_type: str) -> type:
 @pytest.mark.parametrize(
     "method,expected",
     [
-        ("sum()", np.sum(_VALUES)),
-        ("mean()", np.mean(_VALUES)),
-        ("min()", np.min(_VALUES)),
-        ("max()", np.max(_VALUES)),
-        ("std()", np.std(_VALUES)),
-        ("var()", np.var(_VALUES)),
-        ("median()", np.median(_VALUES)),
-        ("prod()", np.prod(_VALUES)),
-        ("any()", np.any(_VALUES)),
-        ("all()", np.all(_VALUES)),
-        ("count_nonzero()", np.count_nonzero(_VALUES)),
-        ("quantile(0.5)", np.quantile(_VALUES, 0.5)),
+        ("sum(axis=axes.time)", np.sum(_VALUES)),
+        ("mean(axis=axes.time)", np.mean(_VALUES)),
+        ("min(axis=axes.time)", np.min(_VALUES)),
+        ("max(axis=axes.time)", np.max(_VALUES)),
+        ("std(axis=axes.time)", np.std(_VALUES)),
+        ("var(axis=axes.time)", np.var(_VALUES)),
+        ("median(axis=axes.time)", np.median(_VALUES)),
+        ("prod(axis=axes.time)", np.prod(_VALUES)),
+        ("any(axis=axes.time)", np.any(_VALUES)),
+        ("all(axis=axes.time)", np.all(_VALUES)),
+        ("count_nonzero(axis=axes.time)", np.count_nonzero(_VALUES)),
+        ("quantile(0.5, axis=axes.time)", np.quantile(_VALUES, 0.5)),
     ],
 )
 def test_reduction_methods_match_numpy(method, expected):
@@ -57,10 +57,10 @@ def test_reduction_methods_match_numpy(method, expected):
 @pytest.mark.parametrize(
     "method,expected",
     [
-        ("shift()", np.array([0.0, 1.0, 2.0])),
-        ("roll()", np.array([3.0, 1.0, 2.0])),
-        ("diff()", np.array([1.0, 1.0, 1.0])),
-        ("cumulative()", np.array([1.0, 3.0, 6.0])),
+        ("shift(axis=axes.time)", np.array([0.0, 1.0, 2.0])),
+        ("roll(axis=axes.time)", np.array([3.0, 1.0, 2.0])),
+        ("diff(axis=axes.time)", np.array([1.0, 1.0, 1.0])),
+        ("cumulative(axis=axes.time)", np.array([1.0, 3.0, 6.0])),
     ],
 )
 def test_axis_op_methods_match_expected_arrays(method, expected):

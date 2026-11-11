@@ -15,7 +15,7 @@ model BolognaTrafficModel:
     compute:
         outputs.traffic = call ts_solve(inputs.ts_inflow + inputs.ts_starting)
         outputs.modified_traffic = call ts_solve(inputs.modified_inflow + inputs.modified_starting)
-        outputs.total_modified_traffic = outputs.modified_traffic.sum()
+        outputs.total_modified_traffic = outputs.modified_traffic.sum(axis=axes.time)
         outputs.inflow_ratio = inputs.ts_inflow / inputs.modified_inflow
         outputs.starting_ratio = inputs.ts_starting / inputs.modified_starting
         outputs.traffic_ratio = outputs.traffic / outputs.modified_traffic

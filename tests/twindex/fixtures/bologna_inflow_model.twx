@@ -69,8 +69,8 @@ model BolognaInflowModel:
 
         expose.i_number_postponing = expose.i_fraction_postponing * inputs.ts_inflow
 
-        expose.i_total_anticipating = expose.i_number_anticipating.sum()
-        expose.i_total_postponing = expose.i_number_postponing.sum()
+        expose.i_total_anticipating = expose.i_number_anticipating.sum(axis=axes.time)
+        expose.i_total_postponing = expose.i_number_postponing.sum(axis=axes.time)
 
         expose.i_delta_before_start = piecewise(
             (inputs.i_p_start_time - inputs.ts) / one_hour if inputs.ts < inputs.i_p_start_time,
@@ -93,21 +93,21 @@ model BolognaInflowModel:
                 if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
             inputs.ts_inflow + expose.i_number_shifted otherwise)
 
-        outputs.total_base_inflow = inputs.ts_inflow.sum()
-        outputs.total_modified_inflow = outputs.modified_inflow.sum()
+        outputs.total_base_inflow = inputs.ts_inflow.sum(axis=axes.time)
+        outputs.total_modified_inflow = outputs.modified_inflow.sum(axis=axes.time)
 
         outputs.number_paying = piecewise(
             outputs.fraction_rigid * inputs.ts_inflow
                 if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
             0 otherwise)
 
-        outputs.total_paying = outputs.number_paying.sum()
+        outputs.total_paying = outputs.number_paying.sum(axis=axes.time)
 
         outputs.modified_starting = inputs.ts_starting
             + outputs.modified_inflow * (inputs.i_b_starting_modified_factor - 1)
 
-        expose.i_total_anticipated = expose.i_number_anticipated.sum()
-        expose.i_total_postponed = expose.i_number_postponed.sum()
+        expose.i_total_anticipated = expose.i_number_anticipated.sum(axis=axes.time)
+        expose.i_total_postponed = expose.i_number_postponed.sum(axis=axes.time)
         outputs.total_shifted = expose.i_total_anticipated + expose.i_total_postponed
 
         outputs.total_paid = outputs.total_paying * outputs.avg_cost
