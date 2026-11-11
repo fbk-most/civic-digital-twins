@@ -7,6 +7,11 @@ These tests go one step further and compare against the actual
 formulas, same real input data — so a change to codegen that happens to keep
 the small fixtures passing but drifts from a real production model is still
 caught here.
+
+Two more models check the axis features on the same real data: the inflow
+model rewritten over a Euro-class set axis is compared with its unrolled
+``Index[7]`` version, and an inflow split over a zone x time shape is
+compared with the equivalent numpy computation.
 """
 
 # SPDX-License-Identifier: Apache-2.0
@@ -17,12 +22,20 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-from mobility_bologna.bologna_data import vehicle_inflow, vehicle_starting
+from mobility_bologna.bologna_data import euro_class_split, vehicle_inflow, vehicle_starting
 from mobility_bologna.bologna_model import BolognaModel, InflowModel, TrafficModel, _ts_solve
 
 pytest.importorskip("lark")
 
-from civic_digital_twins.dt_model import Evaluation, Index, NumpyBackend, Scenario, TimeseriesIndex  # noqa: E402
+from civic_digital_twins.dt_model import (  # noqa: E402
+    TIME_AXIS,
+    ConstIndex,
+    Evaluation,
+    Index,
+    NumpyBackend,
+    Scenario,
+    TimeseriesIndex,
+)
 from civic_digital_twins.twindex import compile_source  # noqa: E402
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -90,7 +103,7 @@ def test_traffic_model_matches_the_real_bologna_model() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_inflow_inputs(cls):
+def _inflow_input_values() -> dict:
     ts = TimeseriesIndex(
         "time range",
         np.array(
@@ -100,7 +113,7 @@ def _make_inflow_inputs(cls):
             ]
         ),
     )
-    return cls(
+    return dict(
         ts_inflow=TimeseriesIndex("inflow", vehicle_inflow),
         ts_starting=TimeseriesIndex("starting", vehicle_starting),
         ts=ts,
@@ -119,6 +132,10 @@ def _make_inflow_inputs(cls):
         i_b_p50_postponement=Index("postponement distribution 50% threshold", 0.50),
         i_b_starting_modified_factor=Index("starting modified factor", 1.00),
     )
+
+
+def _make_inflow_inputs(cls):
+    return cls(**_inflow_input_values())
 
 
 _INFLOW_OUTPUTS = (
@@ -179,6 +196,93 @@ def test_inflow_model_matches_the_real_bologna_model() -> None:
         [generated_result[idx] for idx in generated.expose.i_fraction_rigid_euro],
         [real_result[idx] for idx in real.expose.i_fraction_rigid_euro],
     )
+
+
+# ---------------------------------------------------------------------------
+# bologna_inflow_euro_model.twx (a Euro-class set axis) vs. the unrolled model
+# ---------------------------------------------------------------------------
+
+
+def test_inflow_model_over_a_euro_axis_matches_the_unrolled_model() -> None:
+    """Indexes over a `euro` set axis, reduced along it, reproduce the Index[7] lists and unrolled loops."""
+    unrolled_module = _exec_module(compile_source((_FIXTURES / "bologna_inflow_model.twx").read_text()))
+    euro_module = _exec_module(compile_source((_FIXTURES / "bologna_inflow_euro_model.twx").read_text()))
+    UnrolledModel, EuroModel = unrolled_module["BolognaInflowModel"], euro_module["BolognaInflowEuroModel"]
+    euro = euro_module["EURO_AXIS"]
+    assert euro.type.labels == tuple(euro_class_split)
+
+    values = _inflow_input_values()
+    euro_values = {
+        **values,
+        "i_p_cost": Index("cost", np.array([5.00 - e * 0.25 for e in range(7)]), axes=(euro,)),
+        "euro_class_split": ConstIndex("euro class split", np.array(list(euro_class_split.values())), axes=(euro,)),
+    }
+    unrolled = UnrolledModel(inputs=UnrolledModel.Inputs(**values))
+    over_euro = EuroModel(inputs=EuroModel.Inputs(**euro_values))
+
+    unrolled_result = Evaluation(Scenario(unrolled)).evaluate()
+    euro_result = Evaluation(Scenario(over_euro)).evaluate()
+
+    def euro_values_of(index):
+        return euro_result.expected(index).values
+
+    def unrolled_values_of(index):
+        return unrolled_result.expected(index).values
+
+    for field in _INFLOW_OUTPUTS:
+        np.testing.assert_allclose(
+            euro_values_of(getattr(over_euro.outputs, field)), unrolled_values_of(getattr(unrolled.outputs, field))
+        )
+    for field in _INFLOW_EXPOSE:
+        np.testing.assert_allclose(
+            euro_values_of(getattr(over_euro.expose, field)), unrolled_values_of(getattr(unrolled.expose, field))
+        )
+    for per_class, elements in (
+        (over_euro.outputs.modified_euro_class_split, unrolled.outputs.modified_euro_class_split),
+        (over_euro.expose.i_fraction_rigid_euro, unrolled.expose.i_fraction_rigid_euro),
+    ):
+        np.testing.assert_allclose(euro_values_of(per_class), [unrolled_values_of(idx) for idx in elements])
+
+
+# ---------------------------------------------------------------------------
+# bologna_zones_model.twx (a zone x time shape) vs. numpy
+# ---------------------------------------------------------------------------
+
+
+def test_zones_model_over_a_zone_time_shape_matches_numpy() -> None:
+    """The real inflow, split across zones in a zone x time shape, reduces along each axis like numpy."""
+    module = _exec_module(compile_source((_FIXTURES / "bologna_zones_model.twx").read_text()))
+    ZonesModel, zone = module["BolognaZonesModel"], module["ZONE_AXIS"]
+
+    values = _inflow_input_values()
+    share = np.array([0.5, 0.3, 0.2])
+    rigid = np.array([0.6, 0.8, 0.9])
+    model = ZonesModel(
+        inputs=ZonesModel.Inputs(
+            ts=values["ts"],
+            ts_inflow=values["ts_inflow"],
+            i_p_start_time=values["i_p_start_time"],
+            i_p_end_time=values["i_p_end_time"],
+            zone_share=ConstIndex("zone share", share, axes=(zone,)),
+            zone_fraction_rigid=Index("zone fraction rigid", rigid, axes=(zone,)),
+        )
+    )
+    result = Evaluation(Scenario(model)).evaluate()
+
+    seconds = np.arange(12 * 24) * 300.0  # the 5-minute steps of values["ts"]
+    in_window = (seconds >= 7.5 * 3600) & (seconds <= 19.5 * 3600)
+    zone_inflow = share[:, None] * vehicle_inflow[None, :]
+    modified = np.where(in_window[None, :], rigid[:, None] * zone_inflow, zone_inflow)
+
+    def values_of(index, *axes):
+        return result.expected(index, axes=axes).values if axes else result.expected(index).values
+
+    np.testing.assert_allclose(values_of(model.outputs.zone_inflow, zone, TIME_AXIS), zone_inflow)
+    np.testing.assert_allclose(values_of(model.outputs.modified_zone_inflow, zone, TIME_AXIS), modified)
+    np.testing.assert_allclose(values_of(model.outputs.zone_total), zone_inflow.sum(axis=1))
+    np.testing.assert_allclose(values_of(model.outputs.modified_zone_total), modified.sum(axis=1))
+    np.testing.assert_allclose(values_of(model.outputs.busiest_zone_inflow), modified.max(axis=0))
+    np.testing.assert_allclose(values_of(model.outputs.total_modified_inflow), modified.sum())
 
 
 # ---------------------------------------------------------------------------

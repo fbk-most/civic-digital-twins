@@ -1,0 +1,117 @@
+# The Bologna inflow model with the seven Euro classes as a set axis, instead
+# of the fixed-size lists (Index[7]) and unrolled loops of
+# bologna_inflow_model.twx: per-class values are single indexes over `euro`,
+# and class-weighted averages are reductions along it.
+axis euro: Set(labels=["euro_0", "euro_1", "euro_2", "euro_3", "euro_4", "euro_5", "euro_6"])
+
+model BolognaInflowEuroModel:
+
+    inputs:
+        ts_inflow, ts_starting, ts: Timeseries
+        i_p_start_time, i_p_end_time: Index
+        i_p_cost: Index<euro>
+        euro_class_split: Const<euro>
+        i_p_fraction_exempted: Index
+        i_b_p50_cost: Distribution
+        i_b_p50_anticipating, i_b_p50_anticipation: Index
+        i_b_p50_postponing, i_b_p50_postponement: Index
+        i_b_starting_modified_factor: Index
+
+    outputs:
+        modified_inflow, modified_starting: Index
+        total_base_inflow, total_modified_inflow: Index
+        fraction_rigid: Index
+        modified_euro_class_split: Index<euro>
+        number_paying, total_paying: Index
+        avg_cost, total_paid, total_shifted: Index
+
+    expose:
+        i_fraction_rigid_euro: Index<euro>
+        i_delta_from_start, i_fraction_anticipating, i_number_anticipating: Timeseries
+        i_delta_to_end, i_fraction_postponing, i_number_postponing: Timeseries
+        i_total_anticipating, i_total_postponing: Index
+        i_delta_before_start, i_number_anticipated: Timeseries
+        i_delta_after_end, i_number_postponed, i_number_shifted: Timeseries
+        i_total_anticipated, i_total_postponed: Index
+
+    compute:
+        # ln(0.5), the exponent base for half-life decay
+        ln_half = -0.6931471805599453
+
+        # seconds in one hour, used to convert a time delta to hours
+        one_hour = 3600.0
+
+        # ln(2), used to convert a half-life 50% threshold to a decay rate
+        ln2 = 0.6931471805599453
+
+        outputs.avg_cost = (inputs.i_p_cost * inputs.euro_class_split).sum(axis=axes.euro)
+
+        expose.i_fraction_rigid_euro = (1 - inputs.i_p_fraction_exempted)
+            * exp(inputs.i_p_cost / inputs.i_b_p50_cost * ln_half)
+
+        outputs.fraction_rigid = (expose.i_fraction_rigid_euro * inputs.euro_class_split).sum(axis=axes.euro)
+
+        outputs.modified_euro_class_split = inputs.euro_class_split
+            * (inputs.i_p_fraction_exempted + expose.i_fraction_rigid_euro)
+            / (inputs.i_p_fraction_exempted + outputs.fraction_rigid)
+
+        expose.i_delta_from_start = piecewise(
+            (inputs.ts - inputs.i_p_start_time) / one_hour if inputs.ts >= inputs.i_p_start_time,
+            inf otherwise)
+
+        expose.i_fraction_anticipating = exp(expose.i_delta_from_start / inputs.i_b_p50_anticipating * ln_half)
+            * (1 - inputs.i_p_fraction_exempted - outputs.fraction_rigid)
+
+        expose.i_number_anticipating = expose.i_fraction_anticipating * inputs.ts_inflow
+
+        expose.i_delta_to_end = piecewise(
+            (inputs.i_p_end_time - inputs.ts) / one_hour if inputs.ts <= inputs.i_p_end_time,
+            inf otherwise)
+
+        expose.i_fraction_postponing = exp(expose.i_delta_to_end / inputs.i_b_p50_postponing * ln_half)
+            * (1 - inputs.i_p_fraction_exempted - outputs.fraction_rigid)
+
+        expose.i_number_postponing = expose.i_fraction_postponing * inputs.ts_inflow
+
+        expose.i_total_anticipating = expose.i_number_anticipating.sum(axis=axes.time)
+        expose.i_total_postponing = expose.i_number_postponing.sum(axis=axes.time)
+
+        expose.i_delta_before_start = piecewise(
+            (inputs.i_p_start_time - inputs.ts) / one_hour if inputs.ts < inputs.i_p_start_time,
+            inf otherwise)
+
+        expose.i_number_anticipated = exp(expose.i_delta_before_start / inputs.i_b_p50_anticipation * ln_half)
+            / inputs.i_b_p50_anticipation * ln2 / 12 * expose.i_total_anticipating
+
+        expose.i_delta_after_end = piecewise(
+            (inputs.ts - inputs.i_p_end_time) / one_hour if inputs.ts > inputs.i_p_end_time,
+            inf otherwise)
+
+        expose.i_number_postponed = exp(expose.i_delta_after_end / inputs.i_b_p50_postponement * ln_half)
+            / inputs.i_b_p50_postponement * ln2 / 12 * expose.i_total_postponing
+
+        expose.i_number_shifted = expose.i_number_anticipated + expose.i_number_postponed
+
+        outputs.modified_inflow = piecewise(
+            (inputs.i_p_fraction_exempted + outputs.fraction_rigid) * inputs.ts_inflow
+                if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
+            inputs.ts_inflow + expose.i_number_shifted otherwise)
+
+        outputs.total_base_inflow = inputs.ts_inflow.sum(axis=axes.time)
+        outputs.total_modified_inflow = outputs.modified_inflow.sum(axis=axes.time)
+
+        outputs.number_paying = piecewise(
+            outputs.fraction_rigid * inputs.ts_inflow
+                if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
+            0 otherwise)
+
+        outputs.total_paying = outputs.number_paying.sum(axis=axes.time)
+
+        outputs.modified_starting = inputs.ts_starting
+            + outputs.modified_inflow * (inputs.i_b_starting_modified_factor - 1)
+
+        expose.i_total_anticipated = expose.i_number_anticipated.sum(axis=axes.time)
+        expose.i_total_postponed = expose.i_number_postponed.sum(axis=axes.time)
+        outputs.total_shifted = expose.i_total_anticipated + expose.i_total_postponed
+
+        outputs.total_paid = outputs.total_paying * outputs.avg_cost

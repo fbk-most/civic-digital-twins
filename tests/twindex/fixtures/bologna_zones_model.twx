@@ -1,0 +1,32 @@
+# The Bologna inflow split across city zones: a zone x time space, with a
+# per-zone share of the inflow and a per-zone rigid fraction applied inside
+# the charging window.
+axis zone: Set(labels=["centre", "north", "south"])
+shape ZoneTime = <zone, time>
+
+model BolognaZonesModel:
+
+    inputs:
+        ts, ts_inflow: Timeseries
+        i_p_start_time, i_p_end_time: Index
+        zone_share: Const<zone>
+        zone_fraction_rigid: Index<zone>
+
+    outputs:
+        zone_inflow, modified_zone_inflow: Index<ZoneTime>
+        zone_total, modified_zone_total: Index<zone>
+        busiest_zone_inflow: Timeseries
+        total_modified_inflow: Index
+
+    compute:
+        outputs.zone_inflow = inputs.zone_share * inputs.ts_inflow
+
+        outputs.modified_zone_inflow = piecewise(
+            inputs.zone_fraction_rigid * outputs.zone_inflow
+                if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
+            outputs.zone_inflow otherwise)
+
+        outputs.zone_total = outputs.zone_inflow.sum(axis=axes.time)
+        outputs.modified_zone_total = outputs.modified_zone_inflow.sum(axis=axes.time)
+        outputs.busiest_zone_inflow = outputs.modified_zone_inflow.max(axis=axes.zone)
+        outputs.total_modified_inflow = outputs.modified_zone_total.sum(axis=axes.zone)
