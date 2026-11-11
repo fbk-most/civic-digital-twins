@@ -17,10 +17,28 @@
 // list" from one token of lookahead. Every real model declares fields
 // before computing from them anyway.
 
-// A compilation unit is one or more model definitions; a model may
-// reference an earlier model in the same unit (see submodule_call below),
-// never a later one — single-pass, no forward references.
-start: model_def+
+// A compilation unit is a sequence of file-level declarations: axes and
+// models, in any order. A declaration may reference an earlier one (a model
+// referencing an earlier model, see submodule_call below), never a later
+// one — single-pass, no forward references. "axis" and "model" are reserved
+// words: they also end the preceding model's `compute:` statement list.
+start: top_decl+
+?top_decl: axis_def
+         | model_def
+
+// axis NAME: Type(param=value, ...) — a DOMAIN axis shared by every model
+// after it. The type and parameter names are plain NAMEs, checked by the
+// transformer (Set/Sequence/Time/Space and their parameters), so an unknown
+// one gets a clear compile error instead of a parse error.
+axis_def: "axis" NAME ":" NAME ["(" [axis_params] ")"]
+axis_params: axis_param ("," axis_param)*
+axis_param: NAME "=" axis_value
+?axis_value: signed_number
+           | label_list
+           | NAME                        -> boundary_name
+           | NAME "(" signed_number ")"  -> boundary_call
+!signed_number: "-"? NUMBER
+label_list: "[" [ESCAPED_STRING ("," ESCAPED_STRING)*] "]"
 
 model_def: "model" NAME ":" block* compute_block
 

@@ -417,17 +417,133 @@ class TwindexTransformer(lark.Transformer):
             compute=compute,
         )
 
-    def start(self, children: list) -> tuple[ir.ModelDef, ...]:
-        """Handle a whole compilation unit — one or more ``model_def``s."""
-        names_seen: set[str] = set()
-        for model in children:
-            if model.name in names_seen:
-                raise TwindexCompileError(f"model {model.name!r} is defined more than once in this compilation unit")
-            names_seen.add(model.name)
+    # -- axis declarations ---------------------------------------------------------
+
+    def signed_number(self, children: list) -> float | int:
+        """Handle an optionally negated NUMBER inside an axis declaration."""
+        *sign, number_tok = children
+        value = self.number([number_tok])
+        return -value if sign else value
+
+    def label_list(self, children: list) -> tuple[str, ...]:
+        """Handle ``["a", "b", ...]`` (possibly empty) — a ``Set`` axis's labels."""
+        return tuple(_unescape_string(tok) for tok in children if tok is not None)
+
+    def boundary_name(self, children: list) -> ir.Boundary:
+        """Handle a bare boundary condition, e.g. ``Wrap``."""
+        return ir.Boundary(kind=str(children[0]))
+
+    def boundary_call(self, children: list) -> ir.Boundary:
+        """Handle a parametric boundary condition, e.g. ``Neumann(1.5)``."""
+        kind_tok, value = children
+        return ir.Boundary(kind=str(kind_tok), value=value)
+
+    def axis_param(self, children: list) -> tuple[str, ir.AxisParam]:
+        """Handle one ``name=value`` axis parameter."""
+        name_tok, value = children
+        return (str(name_tok), value)
+
+    def axis_params(self, children: list) -> list[tuple[str, ir.AxisParam]]:
+        """Handle an axis declaration's comma-separated parameters."""
+        return children
+
+    def axis_def(self, children: list) -> ir.AxisDef:
+        """Handle ``axis NAME: Type(param=value, ...)``, checking the type and its parameters."""
+        name_tok, type_tok, params = children
+        axis = ir.AxisDef(name=str(name_tok), type=str(type_tok), params=tuple(params or ()))
+        _check_axis_def(axis)
+        return axis
+
+    def start(self, children: list) -> tuple[ir.TopDecl, ...]:
+        """Handle a whole compilation unit — axis and model declarations, in source order."""
+        models_seen: set[str] = set()
+        axes_seen: set[str] = set()
+        for decl in children:
+            if isinstance(decl, ir.AxisDef):
+                if decl.name in axes_seen:
+                    raise TwindexCompileError(f"axis {decl.name!r} is declared more than once in this compilation unit")
+                axes_seen.add(decl.name)
+            else:
+                if decl.name in models_seen:
+                    raise TwindexCompileError(f"model {decl.name!r} is defined more than once in this compilation unit")
+                models_seen.add(decl.name)
         return tuple(children)
 
 
-def transform(tree: lark.Tree) -> tuple[ir.ModelDef, ...]:
+# Parameters each axis type accepts, mirroring the dt_model constructors
+# (SetType, SequenceType, TimeType, SpaceType).
+_AXIS_TYPE_PARAMS: dict[str, tuple[str, ...]] = {
+    "Set": ("length", "labels"),
+    "Sequence": ("length",),
+    "Time": ("length",),
+    "Space": ("spacing", "boundary", "length"),
+}
+_BARE_BOUNDARIES = ("Reflect", "Wrap", "Nearest", "Linear")
+_PARAMETRIC_BOUNDARIES = ("Constant", "Dirichlet", "Neumann")
+
+
+def _check_axis_def(axis: ir.AxisDef) -> None:
+    """Raise :class:`TwindexCompileError` unless *axis*'s type and parameters are well formed."""
+    where = f"axis {axis.name!r}"
+    if axis.name == "time":
+        raise TwindexCompileError(f"{where}: 'time' is a built-in axis and cannot be declared")
+    allowed = _AXIS_TYPE_PARAMS.get(axis.type)
+    if allowed is None:
+        raise TwindexCompileError(
+            f"{where}: unknown axis type {axis.type!r}; expected one of {', '.join(_AXIS_TYPE_PARAMS)}"
+        )
+    seen: set[str] = set()
+    for name, value in axis.params:
+        if name not in allowed:
+            raise TwindexCompileError(
+                f"{where}: {axis.type} takes no parameter {name!r}; expected one of {', '.join(allowed)}"
+            )
+        if name in seen:
+            raise TwindexCompileError(f"{where}: parameter {name!r} given more than once")
+        seen.add(name)
+        _check_axis_param(where, name, value)
+    params = dict(axis.params)
+    labels, length = params.get("labels"), params.get("length")
+    if isinstance(labels, tuple) and length is not None and length != len(labels):
+        raise TwindexCompileError(f"{where}: length={length} does not match the {len(labels)} labels given")
+
+
+def _check_axis_param(where: str, name: str, value: ir.AxisParam) -> None:
+    """Raise :class:`TwindexCompileError` unless *value* has the kind parameter *name* expects."""
+    if name == "length":
+        if not isinstance(value, int) or value < 0:
+            raise TwindexCompileError(f"{where}: length must be a non-negative integer, got {value!r}")
+    elif name == "labels":
+        if not isinstance(value, tuple):
+            raise TwindexCompileError(f'{where}: labels must be a list of strings, e.g. ["a", "b"]')
+        if "" in value:
+            raise TwindexCompileError(f"{where}: labels must be non-empty strings")
+        duplicates = sorted({label for label in value if value.count(label) > 1})
+        if duplicates:
+            raise TwindexCompileError(f"{where}: labels must be distinct; duplicated: {', '.join(duplicates)}")
+    elif name == "spacing":
+        if not isinstance(value, (int, float)):
+            raise TwindexCompileError(f"{where}: spacing must be a number, got {value!r}")
+    else:  # boundary
+        _check_boundary(where, value)
+
+
+def _check_boundary(where: str, value: ir.AxisParam) -> None:
+    """Raise :class:`TwindexCompileError` unless *value* is a known boundary condition, used correctly."""
+    expected = f"expected one of {', '.join(_BARE_BOUNDARIES)}, or {', '.join(_PARAMETRIC_BOUNDARIES)}(value)"
+    if not isinstance(value, ir.Boundary):
+        raise TwindexCompileError(f"{where}: boundary must be a boundary condition; {expected}")
+    if value.kind in _BARE_BOUNDARIES:
+        if value.value is not None:
+            raise TwindexCompileError(f"{where}: boundary {value.kind} takes no value")
+    elif value.kind in _PARAMETRIC_BOUNDARIES:
+        if value.value is None:
+            raise TwindexCompileError(f"{where}: boundary {value.kind} needs a value, e.g. {value.kind}(0.0)")
+    else:
+        raise TwindexCompileError(f"{where}: unknown boundary {value.kind!r}; {expected}")
+
+
+def transform(tree: lark.Tree) -> tuple[ir.TopDecl, ...]:
     """Run :class:`TwindexTransformer` on *tree*, unwrapping Lark's ``VisitError``.
 
     ``lark.Transformer.transform()`` wraps any exception raised inside a

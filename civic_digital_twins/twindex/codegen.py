@@ -748,24 +748,87 @@ def _format_with_ruff(source: str) -> str:
     return proc.stdout
 
 
-def generate(models: tuple[ir.ModelDef, ...]) -> str:
-    """Compile a compilation unit's :class:`~.ir.ModelDef` objects into one ``ruff format``-ted Python module.
+_AXIS_TYPE_CTOR = {"Set": "SetType", "Sequence": "SequenceType", "Time": "TimeType", "Space": "SpaceType"}
+# Python names the generated module may bind or import at module level besides its axes and models.
+_RESERVED_MODULE_NAMES = frozenset({"TIME_AXIS"})
 
-    Models compile in order, each seeing only the ones defined earlier —
-    the same file (or list of files) is the whole compilation unit, so a
+
+def _axis_variable(name: str) -> str:
+    """Return the module-level Python name an axis declared as *name* compiles to (``zone`` -> ``ZONE_AXIS``)."""
+    return f"{name.upper()}_AXIS"
+
+
+def _axis_param_value(value: ir.AxisParam, used: set[str]) -> ast.expr:
+    """Compile one axis parameter value, recording any ``dt_model`` name it needs in *used*."""
+    if isinstance(value, tuple):
+        return ast.Tuple(elts=[ast.Constant(label) for label in value], ctx=ast.Load())
+    if isinstance(value, ir.Boundary):
+        used.add(value.kind)
+        if value.kind == "Reflect":  # a ready-made instance, Neumann(0.0)
+            return ast.Name(id="Reflect", ctx=ast.Load())
+        args: list[ast.expr] = [] if value.value is None else [ast.Constant(value.value)]
+        return ast.Call(func=ast.Name(id=value.kind, ctx=ast.Load()), args=args, keywords=[])
+    return ast.Constant(value)
+
+
+def _axis_assign(axis: ir.AxisDef, used: set[str]) -> ast.stmt:
+    """Compile ``axis zone: Set(...)`` to ``ZONE_AXIS = DomainAxis("zone", type=SetType(...))``."""
+    type_ctor = _AXIS_TYPE_CTOR[axis.type]
+    used |= {"DomainAxis", type_ctor}
+    axis_type = ast.Call(
+        func=ast.Name(id=type_ctor, ctx=ast.Load()),
+        args=[],
+        keywords=[ast.keyword(arg=name, value=_axis_param_value(value, used)) for name, value in axis.params],
+    )
+    return ast.Assign(
+        targets=[ast.Name(id=_axis_variable(axis.name), ctx=ast.Store())],
+        value=ast.Call(
+            func=ast.Name(id="DomainAxis", ctx=ast.Load()),
+            args=[ast.Constant(axis.name)],
+            keywords=[ast.keyword(arg="type", value=axis_type)],
+        ),
+    )
+
+
+def _check_module_names(decls: tuple[ir.TopDecl, ...]) -> None:
+    """Raise :class:`TwindexCompileError` if two declarations would bind the same module-level Python name."""
+    bound: dict[str, str] = {name: "a built-in name" for name in _RESERVED_MODULE_NAMES}
+    for decl in decls:
+        if isinstance(decl, ir.AxisDef):
+            py_name, what = _axis_variable(decl.name), f"axis {decl.name!r}"
+        else:
+            py_name, what = decl.name, f"model {decl.name!r}"
+        if py_name in bound:
+            raise TwindexCompileError(
+                f"{what} compiles to the Python name {py_name!r}, already used by {bound[py_name]}"
+            )
+        bound[py_name] = what
+
+
+def generate(decls: tuple[ir.TopDecl, ...]) -> str:
+    """Compile a compilation unit's declarations into one ``ruff format``-ted Python module.
+
+    Declarations compile in order, each seeing only the ones before it — the
+    same file (or list of files) is the whole compilation unit, so a
     submodule reference (``SubModel(...)`` in ``compute:``) resolves to an
-    ordinary same-module class reference, no import needed.
+    ordinary same-module class reference, no import needed. Each axis
+    becomes a module-level ``DomainAxis`` (see :func:`_axis_variable`), which
+    code building the models' inputs can import alongside the models.
     """
+    _check_module_names(decls)
     known_models: dict[str, ir.ModelDef] = {}
-    class_defs: list[ast.stmt] = []
+    module_decls: list[ast.stmt] = []
     dt_model_names: set[str] = set()
     needs_graph = False
-    for model in models:
-        codegen = _Codegen(model, known_models)
-        class_defs.append(codegen.build_classdef())
+    for decl in decls:
+        if isinstance(decl, ir.AxisDef):
+            module_decls.append(_axis_assign(decl, dt_model_names))
+            continue
+        codegen = _Codegen(decl, known_models)
+        module_decls.append(codegen.build_classdef())
         dt_model_names |= codegen.dt_model_import_names()
         needs_graph = needs_graph or codegen.needs_graph
-        known_models[model.name] = model
+        known_models[decl.name] = decl
 
     module_body: list[ast.stmt] = [
         ast.ImportFrom(
@@ -782,7 +845,7 @@ def generate(models: tuple[ir.ModelDef, ...]) -> str:
                 level=0,
             )
         )
-    module_body.extend(class_defs)
+    module_body.extend(module_decls)
 
     module = ast.Module(body=module_body, type_ignores=[])
     ast.fix_missing_locations(module)

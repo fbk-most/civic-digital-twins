@@ -223,6 +223,29 @@ class If(Stmt):
     orelse: tuple[Stmt, ...]
 
 
+# --- Top-level axis --------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Boundary:
+    """A ``Space`` axis boundary condition: ``Reflect``/``Wrap``/``Nearest``/``Linear``, or ``Kind(value)``."""
+
+    kind: str  # "Reflect" | "Wrap" | "Nearest" | "Linear" | "Constant" | "Dirichlet" | "Neumann"
+    value: int | float | None = None  # set only for the parametric kinds
+
+
+AxisParam = int | float | tuple[str, ...] | Boundary
+
+
+@dataclasses.dataclass(frozen=True)
+class AxisDef:
+    """A file-level ``axis NAME: Type(param=value, ...)`` declaration."""
+
+    name: str
+    type: str  # "Set" | "Sequence" | "Time" | "Space"
+    params: tuple[tuple[str, AxisParam], ...] = ()  # in source order
+
+
 # --- Top-level model -----------------------------------------------------------
 
 
@@ -237,3 +260,6 @@ class ModelDef:
     config: tuple[ConfigField, ...] = ()
     functions: tuple[str, ...] = ()
     compute: tuple[Stmt, ...] = ()
+
+
+TopDecl = AxisDef | ModelDef
