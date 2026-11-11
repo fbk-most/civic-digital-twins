@@ -253,6 +253,13 @@ class _Spaces:
         return pending
 
 
+def _type_text(field: ir.Field) -> str:
+    """Render a field's type as written in the source, e.g. ``Const<zone>[7]``."""
+    axes = "" if field.axes is None else f"<{', '.join(field.axes)}>"
+    size = "" if field.size is None else f"[{field.size}]"
+    return f"{field.type}{axes}{size}"
+
+
 def _shape_variables(prefix: str) -> tuple[str, str, str]:
     """Names of the (plain, const, distribution) classes ``named_shape(prefix, ...)`` returns."""
     return (f"{prefix}Index", f"Const{prefix}Index", f"Distribution{prefix}Index")
@@ -647,6 +654,25 @@ class _Codegen:
             return self._ctor_for(field.type, field.axes, name)
         return None
 
+    def _unrolled_element_ctor(self, stmt: ir.UnrolledAssign) -> str:
+        """Return the class each element of an unrolled assignment is wrapped in: the list field's own type."""
+        field = self._field_type.get(stmt.name)
+        if field is None:  # a scratch local
+            return "Index"
+        target = f"'{stmt.namespace}.{stmt.name}'"
+        if field.size is None:
+            raise TwindexCompileError(
+                f"model {self.model.name!r}: {target} is a single {_type_text(field)}, not a list; "
+                f"assign it with '{stmt.namespace}.{stmt.name} = ...'"
+            )
+        count = stmt.stop - stmt.start
+        if count != field.size:
+            raise TwindexCompileError(
+                f"model {self.model.name!r}: {target} is a list of {field.size} ({_type_text(field)}), "
+                f"but {stmt.start}..{stmt.stop} assigns {count} elements"
+            )
+        return self._ctor_for(field.type, field.axes, stmt.name)
+
     def _compile_stmt(self, stmt: ir.Stmt, scope: _Scope) -> ast.stmt:
         if isinstance(stmt, ir.Assign):
             self._resolve_assign_target(stmt.namespace, stmt.name)
@@ -654,6 +680,13 @@ class _Codegen:
             if isinstance(stmt.value, ir.SubmoduleCall):
                 scope.submodule_types[stmt.name] = frozenset({stmt.value.model_name})
                 scope.ever_submodule_names.add(stmt.name)
+            field = self._field_type.get(stmt.name) if stmt.type is None else None
+            if field is not None and field.size is not None:
+                raise TwindexCompileError(
+                    f"model {self.model.name!r}: '{stmt.namespace}.{stmt.name}' is a list of {field.size} "
+                    f"({_type_text(field)}); assign its elements with "
+                    f"'{stmt.namespace}.{stmt.name}[i] = ... for i in 0..{field.size}'"
+                )
             ctor = self._wrap_ctor_for(stmt.name, stmt.type, stmt.axes)
             if ctor is not None:
                 self._used_ctors.add(ctor)
@@ -667,7 +700,8 @@ class _Codegen:
             return ast.Assign(targets=[ast.Name(stmt.name, ctx=ast.Store())], value=rhs)
         if isinstance(stmt, ir.UnrolledAssign):
             self._resolve_assign_target(stmt.namespace, stmt.name)
-            self._used_ctors.add("Index")
+            elt_ctor = self._unrolled_element_ctor(stmt)
+            self._used_ctors.add(elt_ctor)
             sub_scope = scope.with_loop_var(stmt.var)
             elt_value = self._compile_expr(stmt.value, sub_scope)
             label = ast.JoinedStr(
@@ -676,7 +710,7 @@ class _Codegen:
                     ast.FormattedValue(value=ast.Name(stmt.var, ctx=ast.Load()), conversion=-1),
                 ]
             )
-            wrapped = ast.Call(func=ast.Name("Index", ctx=ast.Load()), args=[label, elt_value], keywords=[])
+            wrapped = ast.Call(func=ast.Name(elt_ctor, ctx=ast.Load()), args=[label, elt_value], keywords=[])
             comp = ast.ListComp(
                 elt=wrapped,
                 generators=[

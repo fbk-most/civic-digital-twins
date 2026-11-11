@@ -64,20 +64,21 @@ config_block: "config" ":" config_decl+
 compute_block: "compute" ":" stmt+
 
 field_decl: NAME ("," NAME)* ":" field_type
-// `Index[7]` is fixed-size unrolling (a list of 7 separate indexes);
-// `Index<zone, time>` is one index carrying those axes. Square brackets hold
-// a size, angle brackets hold axis and shape names, never the other way.
-?field_type: "Index" "[" INT "]" -> index_array_type
-           | "Index" axis_set -> index_shaped_type
-           | "Index" -> index_type
-           | "Timeseries" -> timeseries_type
-           | "Distribution" axis_set -> distribution_shaped_type
-           | "Distribution" -> distribution_type
-           | "Categorical" axis_set -> categorical_shaped_type
-           | "Categorical" -> categorical_type
-           | "ConstTimeseries" -> const_timeseries_type
-           | "Const" axis_set -> const_shaped_type
-           | "Const" -> const_type
+// `T[N]` is fixed-size unrolling: a list of N separate values of type T, e.g.
+// `Index[7]` or `Const<zone>[7]`; `Index<zone, time>` is one index carrying
+// those axes. Square brackets hold a size, angle brackets hold axis and shape
+// names, never the other way.
+field_type: element_type ["[" INT "]"]
+?element_type: "Index" axis_set -> index_shaped_type
+             | "Index" -> index_type
+             | "Timeseries" -> timeseries_type
+             | "Distribution" axis_set -> distribution_shaped_type
+             | "Distribution" -> distribution_type
+             | "Categorical" axis_set -> categorical_shaped_type
+             | "Categorical" -> categorical_type
+             | "ConstTimeseries" -> const_timeseries_type
+             | "Const" axis_set -> const_shaped_type
+             | "Const" -> const_type
 
 func_decl: NAME ("," NAME)*
 

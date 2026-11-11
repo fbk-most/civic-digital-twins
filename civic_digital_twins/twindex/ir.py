@@ -11,11 +11,11 @@ import dataclasses
 
 @dataclasses.dataclass(frozen=True)
 class Field:
-    """One ``inputs``/``outputs``/``expose`` field: ``name: Type``, ``name: Index[size]`` or ``name: Type<a, b>``."""
+    """One ``inputs``/``outputs``/``expose`` field: ``name: Type``, ``name: Type<a, b>`` or a list ``name: T[size]``."""
 
     name: str
     type: str  # "Index" | "Timeseries" | "Distribution" | "Categorical" | "Const" | "ConstTimeseries"
-    size: int | None = None  # set only for the "Index[N]" fixed-size sugar
+    size: int | None = None  # set only for a "T[N]" fixed-size list
     axes: tuple[str, ...] | None = None  # the axis/shape names inside "<...>", as written
 
 
@@ -62,7 +62,7 @@ class Attr(Expr):
 
 @dataclasses.dataclass(frozen=True)
 class IndexExpr(Expr):
-    """``name[e]`` / ``inputs.name[e]`` / ... — a subscript into a fixed-size ``Index[N]`` field."""
+    """``name[e]`` / ``inputs.name[e]`` / ... — a subscript into a fixed-size ``T[N]`` list field."""
 
     namespace: str | None  # None for a scratch local; "inputs" | "outputs" | "expose" otherwise
     name: str

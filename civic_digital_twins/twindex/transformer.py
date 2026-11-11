@@ -16,7 +16,7 @@ def _unescape_string(token: lark.Token) -> str:
     return _ast.literal_eval(str(token))
 
 
-# A parsed field type: (kind, Index[N] size or None, "<...>" names or None).
+# A parsed field type: (kind, "[N]" list size or None, "<...>" names or None).
 _FieldType = tuple[str, int | None, tuple[str, ...] | None]
 
 
@@ -35,10 +35,6 @@ class TwindexTransformer(lark.Transformer):
     """
 
     # -- inputs/outputs/expose field declarations ---------------------------
-
-    def index_array_type(self, children: list) -> _FieldType:
-        """Handle the ``Index[N]`` fixed-size sugar."""
-        return ("Index", int(children[0]), None)
 
     def index_type(self, children: list) -> _FieldType:
         """Handle a bare ``Index`` field type."""
@@ -90,6 +86,11 @@ class TwindexTransformer(lark.Transformer):
             f"Categorical<{', '.join(children[0])}>: categorical values cannot carry axes yet "
             f"(dt_model's CategoricalIndex has no axes)"
         )
+
+    def field_type(self, children: list) -> _FieldType:
+        """Handle ``T`` or ``T[N]`` — a single value of type ``T``, or a fixed-size list of N of them."""
+        (kind, _none, axes), size_tok = children
+        return (kind, None if size_tok is None else int(size_tok), axes)
 
     def field_decl(self, children: list) -> list[ir.Field]:
         """Expand one ``name1, name2: Type`` declaration into one :class:`~.ir.Field` per name."""
@@ -184,7 +185,12 @@ class TwindexTransformer(lark.Transformer):
         """Handle ``name = expr`` (scratch) and ``outputs./expose.name[: Type] = expr`` (declared field)."""
         namespace_tok, name_tok, *rest = children
         if len(rest) == 2:
-            (type_name, _size, axes), value = rest
+            (type_name, size, axes), value = rest
+            if size is not None:
+                raise TwindexCompileError(
+                    f"{name_tok}: an inline type cannot be a list ([{size}]); declare the list as a field "
+                    f"and assign its elements with '{name_tok}[i] = ... for i in 0..{size}'"
+                )
         else:
             type_name, axes, value = None, None, rest[0]
         namespace = str(namespace_tok) if namespace_tok is not None else None
