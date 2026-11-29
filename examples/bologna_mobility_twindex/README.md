@@ -60,6 +60,7 @@ The as-is evaluation therefore runs first. With induced demand `"none"`
 | `functions.py` | numpy functions the model calls: `ts_solve` (steady-state traffic), `ts_b_choose` (competing behaviours) |
 | `data.py` | base flows (5-minute steps) and Euro-class tables |
 | `model.py` | compiles the model; `as_is_model()`, `what_if_model()`, default parameters |
+| `scenario_analysis/` | policy scenario analysis: 13 what-ifs against the as-is, KPIs and plots |
 
 Compiling the `.twx` runs `ruff format`, so run the code through
 `uv run` (or with the virtual environment activated).

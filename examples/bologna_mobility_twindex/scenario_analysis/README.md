@@ -1,0 +1,52 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+# Bologna Mobility Scenario Analysis
+
+Policy scenario analysis with the single-scenario Bologna Mobility model
+(`../bologna_mobility.twx`): 13 what-if scenarios (policy window, fees,
+exemptions, behaviour, modal shift, induced demand), each compared with
+the as-is scenario.
+
+## How the comparison is computed
+
+- The **as-is** scenario (every vehicle exempted, no charge) is
+  evaluated once. It is deterministic, so one sample suffices.
+- Each **what-if** scenario is evaluated on its own, with 20 samples of
+  the cost threshold (numpy's global generator, seeded per scenario).
+- Induced-demand scenarios (`I1`–`I4`) receive the as-is traffic as
+  `reference_traffic`; see the parent README.
+- KPIs and plots combine each what-if with the as-is: a "difference" is
+  what-if minus as-is; the as-is curve is drawn dashed in black.
+
+## Files
+
+| File | Content |
+|------|---------|
+| `scenarios.py` | default policy, behaviour and variants; per-scenario overrides; plot groups |
+| `run_scenarios.py` | runs the as-is and the what-ifs, computes KPIs, draws plots |
+| `expected_global_kpis_scenarios.csv` | reference KPIs |
+
+## Usage
+
+From the repository root:
+
+```bash
+# KPIs to output/kpi/global_kpis_scenarios.csv
+uv run python examples/bologna_mobility_twindex/scenario_analysis/run_scenarios.py
+
+# also plots to output/img/
+uv run python examples/bologna_mobility_twindex/scenario_analysis/run_scenarios.py --plot
+```
+
+`output/` is created next to `run_scenarios.py`:
+
+```
+output/
+├── kpi/global_kpis_scenarios.csv   # one column per scenario, one row per KPI
+└── img/                            # with --plot
+    ├── plot_<group>_<quantity>.png        # scenarios of a group, with the as-is
+    └── plot_u_<scenario>_<quantity>.png   # one scenario with its uncertainty band
+```
+
+The KPI table equals `expected_global_kpis_scenarios.csv`
+(`tests/twindex/test_bologna_scenario_analysis.py` checks it).
