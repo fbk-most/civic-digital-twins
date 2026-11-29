@@ -114,21 +114,14 @@ suite: stmt+
 
 // --- Expression sublanguage ---------------------------------------------
 
-// and/or/xor/not compile differently depending on context (see codegen.py):
-// real Python and/or/not for construction-time conditions (plain bool
-// operands, e.g. config.* comparisons), bitwise &/|/~ for evaluation-time
-// piecewise conditions (Index/Node operands, which have no meaningful
-// __bool__ — it defaults to always-truthy). and/or/xor would all work
-// correctly using the bitwise spelling unconditionally too —
-// bool.__and__/__or__/__xor__ give correct bool results either way, which
-// is exactly why xor's codegen always uses `^` regardless of context.
-// `not`/`~` is the one exception that can't be unified: `~` on a real bool
-// inverts its underlying int (`~True == -2`, always truthy — Python is
-// deprecating this for exactly that reason), while real `not` on a Node
-// uses its always-truthy default __bool__ and silently collapses to the
-// constant False. So the correct spelling for `not` genuinely depends on
-// the runtime operand type, and that's the one thing forcing a context
-// split to exist at all.
+// and/or/not compile according to their operands (see codegen.py): Python's
+// and/or/not when every operand is known when the model is built (literals,
+// config.* fields, loop variables), elementwise &/|/~ as soon as one operand
+// reads an index. An index has no meaningful __bool__ (it is always truthy),
+// so Python's and/or/not would silently misbehave on it; and `~` on a Python
+// bool inverts its integer (`~True == -2`, always truthy), so `not` on a
+// config value must stay Python's. xor always compiles to `^`, which is
+// correct for both. An `if` condition must be known when the model is built.
 ?expr: or_test
 
 ?or_test: xor_test ("or" xor_test)*      -> bool_or

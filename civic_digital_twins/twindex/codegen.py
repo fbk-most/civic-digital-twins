@@ -360,7 +360,7 @@ class _Codegen:
 
     # -- expressions ------------------------------------------------------------
 
-    def _compile_expr(self, expr: object, scope: _Scope, *, bitwise: bool = False) -> ast.expr:
+    def _compile_expr(self, expr: object, scope: _Scope) -> ast.expr:
         if isinstance(expr, bool):
             return ast.Constant(expr)
         if isinstance(expr, (int, float, str)):
@@ -386,20 +386,20 @@ class _Codegen:
                 raise TwindexCompileError(f"{key!r} is not a bound loop variable in this context")
             return ast.Subscript(value=base, slice=key_node, ctx=ast.Load())
         if isinstance(expr, ir.UnaryOp):
-            operand = self._compile_expr(expr.operand, scope, bitwise=bitwise)
+            operand = self._compile_expr(expr.operand, scope)
             if expr.op == "not":
-                op: ast.unaryop = ast.Invert() if bitwise else ast.Not()
+                op: ast.unaryop = ast.Not() if self._is_static(expr.operand, scope) else ast.Invert()
             else:
                 op = ast.USub()
             return ast.UnaryOp(op=op, operand=operand)
         if isinstance(expr, ir.BinOp):
             return ast.BinOp(
-                left=self._compile_expr(expr.left, scope, bitwise=bitwise),
+                left=self._compile_expr(expr.left, scope),
                 op=_BIN_OPS[expr.op],
-                right=self._compile_expr(expr.right, scope, bitwise=bitwise),
+                right=self._compile_expr(expr.right, scope),
             )
         if isinstance(expr, ir.BoolOp):
-            values = [self._compile_expr(v, scope, bitwise=bitwise) for v in expr.values]
+            values = [self._compile_expr(v, scope) for v in expr.values]
             if expr.op == "xor":
                 # Unlike and/or/not, xor needs no bitwise/non-bitwise split: `^` always
                 # dispatches straight to __xor__, never to __bool__ (neither bool nor
@@ -411,7 +411,7 @@ class _Codegen:
                 for v in values[1:]:
                     node = ast.BinOp(left=node, op=ast.BitXor(), right=v)
                 return node
-            if bitwise:
+            if not all(self._is_static(v, scope) for v in expr.values):
                 # graph Node conditions need elementwise &/| (Node has no truthy __bool__);
                 # left-fold since ast.BinOp is strictly binary, unlike ast.BoolOp.
                 bitop: ast.operator = ast.BitAnd() if expr.op == "and" else ast.BitOr()
@@ -426,15 +426,15 @@ class _Codegen:
             # precedence, which is why this is safe even though & / | bind tighter
             # than comparisons in Python.
             return ast.Compare(
-                left=self._compile_expr(expr.left, scope, bitwise=bitwise),
+                left=self._compile_expr(expr.left, scope),
                 ops=[_CMP_OPS[expr.op]],
-                comparators=[self._compile_expr(expr.right, scope, bitwise=bitwise)],
+                comparators=[self._compile_expr(expr.right, scope)],
             )
         if isinstance(expr, ir.FuncCall):
             self._needs_graph = True
             return ast.Call(
                 func=ast.Attribute(value=ast.Name("graph", ctx=ast.Load()), attr=expr.func, ctx=ast.Load()),
-                args=[self._compile_expr(expr.arg, scope, bitwise=bitwise)],
+                args=[self._compile_expr(expr.arg, scope)],
                 keywords=[],
             )
         if isinstance(expr, ir.BinaryFuncCall):
@@ -442,8 +442,8 @@ class _Codegen:
             return ast.Call(
                 func=ast.Attribute(value=ast.Name("graph", ctx=ast.Load()), attr=expr.func, ctx=ast.Load()),
                 args=[
-                    self._compile_expr(expr.left, scope, bitwise=bitwise),
-                    self._compile_expr(expr.right, scope, bitwise=bitwise),
+                    self._compile_expr(expr.left, scope),
+                    self._compile_expr(expr.right, scope),
                 ],
                 keywords=[],
             )
@@ -455,20 +455,18 @@ class _Codegen:
             if expr.name not in self._function_names:
                 raise TwindexCompileError(f"'call {expr.name}(...)' is not a declared function")
             self._needs_graph = True
-            args = [ast.Constant(expr.name), *(self._compile_expr(a, scope, bitwise=bitwise) for a in expr.args)]
+            args = [ast.Constant(expr.name), *(self._compile_expr(a, scope) for a in expr.args)]
             return ast.Call(
                 func=ast.Attribute(value=ast.Name("graph", ctx=ast.Load()), attr="function_call", ctx=ast.Load()),
                 args=args,
                 keywords=[],
             )
         if isinstance(expr, ir.MethodCall):
-            return self._compile_method_call(expr, scope, bitwise=bitwise)
+            return self._compile_method_call(expr, scope)
         if isinstance(expr, ir.Infinity):
             return ast.Call(func=ast.Name("float", ctx=ast.Load()), args=[ast.Constant("inf")], keywords=[])
         if isinstance(expr, ir.ListLit):
-            return ast.List(
-                elts=[self._compile_expr(item, scope, bitwise=bitwise) for item in expr.items], ctx=ast.Load()
-            )
+            return ast.List(elts=[self._compile_expr(item, scope) for item in expr.items], ctx=ast.Load())
         if isinstance(expr, ir.SubmoduleCall):
             return self._compile_submodule_call(expr, scope)
         if isinstance(expr, ir.SubmoduleAttr):
@@ -477,7 +475,7 @@ class _Codegen:
         # added without a matching branch here.
         raise TwindexCompileError(f"unsupported expression node: {expr!r}")  # pragma: no cover
 
-    def _compile_method_call(self, expr: ir.MethodCall, scope: _Scope, *, bitwise: bool) -> ast.expr:
+    def _compile_method_call(self, expr: ir.MethodCall, scope: _Scope) -> ast.expr:
         """Compile ``x.method(..., axis=axes.NAME)``, every argument passed by keyword.
 
         Keywords, not positions: ``Index.quantile(q, axis)`` and
@@ -490,15 +488,34 @@ class _Codegen:
             raise TwindexCompileError(
                 f"{where}: .{expr.method}() needs the axis it works along, e.g. .{expr.method}({args}axis=axes.time)"
             )
-        keywords = [ast.keyword(arg="q", value=self._compile_expr(a, scope, bitwise=bitwise)) for a in expr.args]
+        keywords = [ast.keyword(arg="q", value=self._compile_expr(a, scope)) for a in expr.args]
         keywords.append(ast.keyword(arg="axis", value=self._spaces.axis_ref(expr.axis, where)))
         return ast.Call(
-            func=ast.Attribute(
-                value=self._compile_expr(expr.value, scope, bitwise=bitwise), attr=expr.method, ctx=ast.Load()
-            ),
+            func=ast.Attribute(value=self._compile_expr(expr.value, scope), attr=expr.method, ctx=ast.Load()),
             args=[],
             keywords=keywords,
         )
+
+    def _is_static(self, expr: object, scope: _Scope) -> bool:
+        """Whether *expr* is known when the model is built: literals, ``config.*`` and loop variables only.
+
+        Static operands of and/or/not compile to Python's ``and``/``or``/``not``; any operand reading
+        an index (inputs, outputs, expose, locals, calls) makes them elementwise ``&``/``|``/``~``,
+        since an index has no meaningful truth value and ``~`` on a Python bool is an integer.
+        """
+        if isinstance(expr, (bool, int, float, str, ir.Infinity)):
+            return True
+        if isinstance(expr, ir.Attr):
+            return expr.namespace == "config"
+        if isinstance(expr, ir.NameRef):
+            return expr.name in scope.loop_bindings or expr.name in scope.loop_vars
+        if isinstance(expr, ir.UnaryOp):
+            return self._is_static(expr.operand, scope)
+        if isinstance(expr, (ir.BinOp, ir.Compare)):
+            return self._is_static(expr.left, scope) and self._is_static(expr.right, scope)
+        if isinstance(expr, ir.BoolOp):
+            return all(self._is_static(v, scope) for v in expr.values)
+        return False
 
     def _compile_sum_for(self, expr: ir.SumFor, scope: _Scope) -> ast.expr:
         if expr.stop <= expr.start:
@@ -510,15 +527,9 @@ class _Codegen:
         return node
 
     def _compile_piecewise(self, expr: ir.PiecewiseExpr, scope: _Scope) -> ast.expr:
-        # Conditions are graph Node values (evaluated per-ensemble-member) so
-        # and/or/not compile to elementwise &/|/~, not Python's short-circuit
-        # bool operators — matching the hand-written models (e.g. bologna_model.py's
-        # `(inputs.ts >= inputs.i_p_start_time) & (inputs.ts <= inputs.i_p_end_time)`).
         self._needs_graph = True
         clauses: list[ast.expr] = [
-            ast.Tuple(
-                elts=[self._compile_expr(value, scope), self._compile_expr(cond, scope, bitwise=True)], ctx=ast.Load()
-            )
+            ast.Tuple(elts=[self._compile_expr(value, scope), self._compile_expr(cond, scope)], ctx=ast.Load())
             for value, cond in expr.clauses
         ]
         clauses.append(ast.Tuple(elts=[self._compile_expr(expr.default, scope), ast.Constant(True)], ctx=ast.Load()))
@@ -542,13 +553,47 @@ class _Codegen:
                 raise TwindexCompileError(f"{model_name}({group}: {{...}}) is missing required field(s) {missing}")
 
     def _compile_submodule_group_call(
-        self, target_name: str, class_attr: str, bindings: tuple[tuple[str, ir.Expr], ...], scope: _Scope
+        self,
+        target_name: str,
+        class_attr: str,
+        bindings: tuple[tuple[str, ir.Expr], ...],
+        scope: _Scope,
+        fields: dict[str, ir.Field] | None = None,
     ) -> ast.expr:
+        keywords = []
+        for name, value in bindings:
+            value_ast = self._compile_expr(value, scope)
+            field = fields.get(name) if fields is not None else None
+            if field is not None:
+                value_ast = self._wrap_binding(name, field, value, value_ast, scope)
+            keywords.append(ast.keyword(arg=name, value=value_ast))
         return ast.Call(
             func=ast.Attribute(value=ast.Name(target_name, ctx=ast.Load()), attr=class_attr, ctx=ast.Load()),
             args=[],
-            keywords=[ast.keyword(arg=name, value=self._compile_expr(value, scope)) for name, value in bindings],
+            keywords=keywords,
         )
+
+    def _wrap_binding(self, name: str, field: ir.Field, value: ir.Expr, value_ast: ast.expr, scope: _Scope) -> ast.expr:
+        """Wrap a computed input binding in the target field's class, as an assignment to that field would be.
+
+        A value known when the model is built (a literal, ``config.*`` arithmetic) becomes the field's
+        constant class, so it is not an overridable parameter. A field read (``inputs.x``,
+        ``sub.outputs.y``) is already an index and passes through; so does any binding to a list field,
+        or to a ``Distribution``/``Const``/``Categorical`` field, which receive values built outside
+        the formula language.
+        """
+        if isinstance(value, (ir.Attr, ir.SubmoduleAttr)) or field.size is not None:
+            return value_ast
+        kind, axes = (
+            _TIME_SHORTHAND[field.type]
+            if field.axes is None and field.type in _TIME_SHORTHAND
+            else (field.type, field.axes)
+        )
+        if kind != "Index":
+            return value_ast
+        ctor = self._ctor_for("Const" if self._is_static(value, scope) else "Index", axes, name)
+        self._used_ctors.add(ctor)
+        return ast.Call(func=ast.Name(ctor, ctx=ast.Load()), args=[ast.Constant(name), value_ast], keywords=[])
 
     def _compile_submodule_call(self, expr: ir.SubmoduleCall, scope: _Scope) -> ast.expr:
         """Compile ``SubModel(inputs: {...}, config: {...}, fns: {...})``, validated against *target*'s own shape."""
@@ -565,7 +610,10 @@ class _Codegen:
         )
         keywords.append(
             ast.keyword(
-                arg="inputs", value=self._compile_submodule_group_call(expr.model_name, "Inputs", expr.inputs, scope)
+                arg="inputs",
+                value=self._compile_submodule_group_call(
+                    expr.model_name, "Inputs", expr.inputs, scope, fields={f.name: f for f in target.inputs}
+                ),
             )
         )
 
@@ -730,6 +778,11 @@ class _Codegen:
             scope.ever_assigned_names.add(stmt.name)
             return ast.Assign(targets=[ast.Name(stmt.name, ctx=ast.Store())], value=comp)
         if isinstance(stmt, ir.If):
+            if not self._is_static(stmt.cond, scope):
+                raise TwindexCompileError(
+                    f"model {self.model.name!r}: an 'if' condition is decided when the model is built, so it "
+                    f"can only read config fields and literals; use piecewise(...) for a condition on values"
+                )
             test = self._compile_expr(stmt.cond, scope)
             # Each branch starts from the same pre-if bindings but is compiled against its own
             # independent copy of local_names/submodule_types, so a name assigned in one arm isn't
