@@ -52,6 +52,13 @@ what_if_result = evaluate(what_if)
 The as-is evaluation therefore runs first. With induced demand `"none"`
 (the as-is itself included) `reference_traffic` is not used.
 
+This dependency between evaluations is not visible in the model: the
+code that runs the evaluations (here `scenario_analysis/run_scenarios.py`)
+orders them and passes the result on. The reference enters as data: the
+as-is is deterministic, so its expected traffic is the traffic of every
+sample; with a stochastic reference scenario, passing its expected value
+would lose the pairing between its samples and the what-if samples.
+
 ## Files
 
 | File | Content |

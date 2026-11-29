@@ -98,17 +98,17 @@ def compute_global_kpis(what_if: Run, as_is: Run, name: str) -> dict[str, float]
     window_abs, window_rel = _traffic_within_policy_hours(what_if, as_is, policy["start_time"], policy["end_time"])
     avg_cost_mean = float(what_if.series("avg_cost").mean())
     return {
-        "Inflow difference abs [veh/day]": round(int(diff("total_inflow").mean()) / 1000, 1),
+        "Inflow difference abs [k veh/day]": round(int(diff("total_inflow").mean()) / 1000, 1),
         "Inflow difference rel [%/day]": round(
             float((diff("total_inflow") / as_is.scalar("total_inflow")).mean()) * 100, 1
         ),
-        "Traffic difference abs [veh/policy-hours]": round(window_abs / 1000, 1),
-        "Traffic difference rel [%/policy-hours]": round(window_rel * 100, 1),
-        "Traffic difference abs [veh/day]": round(int(diff("max_traffic").mean()) / 1000, 1),
-        "Traffic difference rel [%/day]": round(
+        "Policy-hours peak traffic difference abs [k veh]": round(window_abs / 1000, 1),
+        "Policy-hours peak traffic difference rel [%]": round(window_rel * 100, 1),
+        "Daily peak traffic difference abs [k veh]": round(int(diff("max_traffic").mean()) / 1000, 1),
+        "Daily peak traffic difference rel [%]": round(
             float((diff("max_traffic") / as_is.scalar("max_traffic")).mean()) * 100, 1
         ),
-        "Emissions difference abs [NOx/day]": round(
+        "Emissions difference abs [kg NOx/day]": round(
             int(what_if.scalar("total_emissions").mean() - as_is.scalar("total_emissions").mean()) / 1000, 1
         ),
         "Emissions difference rel [%]": round(
@@ -119,13 +119,13 @@ def compute_global_kpis(what_if: Run, as_is: Run, name: str) -> dict[str, float]
             * 100,
             1,
         ),
-        "Paying inflow [veh/day]": round(int(what_if.scalar("total_paying").mean()) / 1000, 1)
+        "Paying inflow [k veh/day]": round(int(what_if.scalar("total_paying").mean()) / 1000, 1)
         if avg_cost_mean > 0
         else 0,
         "Collected fees [€/day]": int(what_if.series("total_paid").mean()),
-        "Time-shifted abs [veh/day]": shifted("time_shifted"),
-        "Mode-shifted abs [veh/day]": shifted("mode_shifted"),
-        "Lost abs [veh/day]": shifted("lost"),
+        "Time-shifted abs [k veh/day]": shifted("time_shifted"),
+        "Mode-shifted abs [k veh/day]": shifted("mode_shifted"),
+        "Lost abs [k veh/day]": shifted("lost"),
     }
 
 

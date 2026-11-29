@@ -17,6 +17,10 @@ the as-is scenario.
   `reference_traffic`; see the parent README.
 - KPIs and plots combine each what-if with the as-is: a "difference" is
   what-if minus as-is; the as-is curve is drawn dashed in black.
+- The peak-traffic KPIs compare the maximum traffic (vehicles in the
+  area), within the policy hours and over the whole day. The daily peak
+  can rise while the daily inflow falls: trips postponed past the policy
+  window form a new evening peak.
 
 ## Files
 
