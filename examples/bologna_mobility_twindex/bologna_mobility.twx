@@ -1,0 +1,544 @@
+# Bologna Mobility: area charging for the Bologna city centre.
+#
+# The model evaluates ONE scenario: the outcome (inflow, traffic, emissions,
+# fees, shifted and lost vehicles) of the policy it receives. Comparisons are
+# made by evaluating two scenarios and combining their results:
+#
+# - the AS-IS scenario is the model with a neutral policy: every vehicle
+#   exempted (i_p_fraction_exempted = 1), no charge (i_p_cost = 0), induced
+#   demand "none". Every behavioural response then vanishes and the outputs
+#   are the baseline flows;
+# - a WHAT-IF scenario is the model with the policy under study.
+#
+# CROSS-SCENARIO INPUT. Induced demand (induced_demand = "elem_relief")
+# responds to the traffic relief: as-is traffic minus this scenario's traffic.
+# The as-is traffic belongs to another scenario, so it enters as the input
+# `reference_traffic`, filled from the result of the as-is evaluation (which
+# therefore runs first). With induced demand "none", including the as-is run
+# itself, `reference_traffic` is not used.
+#
+# Units: time in seconds from midnight (5-minute steps), durations in hours,
+# flows in vehicles per step, emissions in grams of NOx.
+
+axis euro: Set(labels=["euro_0", "euro_1", "euro_2", "euro_3", "euro_4", "euro_5", "euro_6"])
+
+
+# Time deltas (hours) between each step and the policy window [start, end];
+# inf where the delta does not apply.
+model PolicyWindow:
+
+    inputs:
+        ts: Timeseries
+        i_p_start_time, i_p_end_time: Index
+
+    outputs:
+        delta_from_start, delta_to_end, delta_before_start, delta_after_end: Timeseries
+
+    compute:
+        one_hour = 3600.0
+        outputs.delta_from_start = piecewise(
+            (inputs.ts - inputs.i_p_start_time) / one_hour if inputs.ts >= inputs.i_p_start_time,
+            inf otherwise)
+        outputs.delta_to_end = piecewise(
+            (inputs.i_p_end_time - inputs.ts) / one_hour if inputs.ts <= inputs.i_p_end_time,
+            inf otherwise)
+        outputs.delta_before_start = piecewise(
+            (inputs.i_p_start_time - inputs.ts) / one_hour if inputs.ts < inputs.i_p_start_time,
+            inf otherwise)
+        outputs.delta_after_end = piecewise(
+            (inputs.ts - inputs.i_p_end_time) / one_hour if inputs.ts > inputs.i_p_end_time,
+            inf otherwise)
+
+
+# Fraction of vehicles that would switch to public transport, from a logit
+# model of the PT service (capillarity, frequency, cost, time difference).
+model TpmModalShift:
+
+    inputs:
+        i_b_pt_capillarity, i_b_pt_frequency, i_b_pt_cost, i_b_pt_time: Index
+        i_p_pt_capillarity_modification, i_p_pt_frequency_modification: Index
+        i_p_pt_cost_modification, i_p_pt_time_modification: Index
+
+    outputs:
+        fraction_p_mode_shifted: Index
+
+    compute:
+        # logit baseline and PT service metrics of Bologna
+        pt_baseline = -1.28
+        pt_capillarity = 0.396115386983386
+        pt_frequency = 0.9450667478611485
+        pt_avg_cost = 3.0539574852378704
+        pt_avg_time_diff = -4.887494531270383
+
+        outputs.fraction_p_mode_shifted = 1 / (1 + exp(-(pt_baseline
+            + inputs.i_b_pt_capillarity * (1 + inputs.i_p_pt_capillarity_modification) * pt_capillarity
+            + inputs.i_b_pt_frequency * (1 + inputs.i_p_pt_frequency_modification) * pt_frequency
+            + inputs.i_b_pt_cost * (1 + inputs.i_p_pt_cost_modification) * pt_avg_cost
+            + inputs.i_b_pt_time * (1 + inputs.i_p_pt_time_modification) * pt_avg_time_diff)))
+
+
+# Behaviour fractions inside the policy window. Each vehicle may be rigid
+# (pays), anticipate, postpone, shift mode or be lost; the "possibly" fractions
+# compete through ts_b_choose. Exempted vehicles keep driving as usual.
+model Behaviour:
+
+    inputs:
+        ts, delta_from_start, delta_to_end: Timeseries
+        i_p_start_time, i_p_end_time, i_p_fraction_exempted: Index
+        i_p_cost: Index<euro>
+        euro_class_split: Const<euro>
+        i_b_p50_cost, i_b_p50_anticipating, i_b_p50_postponing: Index
+        i_b_pt_capillarity, i_b_pt_frequency, i_b_pt_cost, i_b_pt_time: Index
+        i_p_pt_capillarity_modification, i_p_pt_frequency_modification: Index
+        i_p_pt_cost_modification, i_p_pt_time_modification: Index
+
+    config:
+        modal_shift: str = "tpm"
+
+    outputs:
+        fraction_rigid, fraction_anticipating, fraction_postponing: Timeseries
+        fraction_mode_shifted, fraction_lost: Timeseries
+        fraction_rigid_euro_class: Index<euro, time>
+
+    expose:
+        fraction_p_rigid_euro_class: Index<euro>
+        fraction_p_rigid, fraction_p_mode_shifted: Index
+        fraction_p_anticipating, fraction_p_postponing: Timeseries
+
+    functions:
+        ts_b_choose
+
+    compute:
+        ln_half = -0.6931471805599453
+        ln2 = 0.6931471805599453
+        record_headway = 1 / 12
+        dwell_time = 1 / 3
+
+        expose.fraction_p_rigid_euro_class = piecewise(
+            0.0 if inputs.i_b_p50_cost == 0,
+            exp(inputs.i_p_cost / inputs.i_b_p50_cost * ln_half) otherwise)
+        expose.fraction_p_rigid = (expose.fraction_p_rigid_euro_class * inputs.euro_class_split).sum(axis=axes.euro)
+
+        anticipate_reduction = exp(-ln2 / inputs.i_b_p50_anticipating) * (1 / dwell_time)
+            / (1 - exp(-ln2 / inputs.i_b_p50_anticipating) * (1 - 1 / dwell_time))
+        expose.fraction_p_anticipating = piecewise(
+            0.0 if inputs.i_b_p50_anticipating == 0,
+            exp((inputs.delta_from_start + record_headway / 2) / inputs.i_b_p50_anticipating * ln_half)
+                * anticipate_reduction otherwise)
+        expose.fraction_p_postponing = piecewise(
+            0.0 if inputs.i_b_p50_postponing == 0,
+            exp((inputs.delta_to_end + record_headway / 2) / inputs.i_b_p50_postponing * ln_half) otherwise)
+
+        if config.modal_shift == "tpm":
+            tpm = TpmModalShift(inputs: {
+                i_b_pt_capillarity = inputs.i_b_pt_capillarity, i_b_pt_frequency = inputs.i_b_pt_frequency,
+                i_b_pt_cost = inputs.i_b_pt_cost, i_b_pt_time = inputs.i_b_pt_time,
+                i_p_pt_capillarity_modification = inputs.i_p_pt_capillarity_modification,
+                i_p_pt_frequency_modification = inputs.i_p_pt_frequency_modification,
+                i_p_pt_cost_modification = inputs.i_p_pt_cost_modification,
+                i_p_pt_time_modification = inputs.i_p_pt_time_modification})
+            expose.fraction_p_mode_shifted = tpm.outputs.fraction_p_mode_shifted
+        else:
+            expose.fraction_p_mode_shifted: Const = 0.0
+        end
+
+        in_window = inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time
+        not_exempted = 1 - inputs.i_p_fraction_exempted
+
+        outputs.fraction_rigid = piecewise(
+            call ts_b_choose(expose.fraction_p_rigid, expose.fraction_p_anticipating,
+                expose.fraction_p_postponing, expose.fraction_p_mode_shifted) * not_exempted if in_window,
+            not_exempted otherwise)
+        outputs.fraction_rigid_euro_class = piecewise(
+            outputs.fraction_rigid * (expose.fraction_p_rigid_euro_class * inputs.euro_class_split)
+                / expose.fraction_p_rigid if expose.fraction_p_rigid > 0,
+            outputs.fraction_rigid * inputs.euro_class_split otherwise)
+        outputs.fraction_anticipating = piecewise(
+            call ts_b_choose(expose.fraction_p_anticipating, expose.fraction_p_rigid,
+                expose.fraction_p_postponing, expose.fraction_p_mode_shifted) * not_exempted if in_window,
+            0.0 otherwise)
+        outputs.fraction_postponing = piecewise(
+            call ts_b_choose(expose.fraction_p_postponing, expose.fraction_p_rigid,
+                expose.fraction_p_anticipating, expose.fraction_p_mode_shifted) * not_exempted if in_window,
+            0.0 otherwise)
+        outputs.fraction_mode_shifted = piecewise(
+            call ts_b_choose(expose.fraction_p_mode_shifted, expose.fraction_p_postponing,
+                expose.fraction_p_rigid, expose.fraction_p_anticipating) * not_exempted if in_window,
+            0.0 otherwise)
+        outputs.fraction_lost = piecewise(
+            (1 - expose.fraction_p_rigid) * (1 - expose.fraction_p_anticipating)
+                * (1 - expose.fraction_p_postponing) * (1 - expose.fraction_p_mode_shifted)
+                * not_exempted if in_window,
+            0.0 otherwise)
+
+
+# Closed-form exponential redistribution of anticipating vehicles before the
+# window and postponing vehicles after it.
+model FlexibleShift:
+
+    inputs:
+        total_anticipating, total_postponing: Index
+        delta_before_start, delta_after_end: Timeseries
+        i_b_p50_anticipation, i_b_p50_postponement: Index
+
+    outputs:
+        number_anticipated, number_postponed: Timeseries
+        total_anticipated, total_postponed: Index
+
+    compute:
+        ln2 = 0.6931471805599453
+        record_headway = 1 / 12
+
+        outputs.number_anticipated = (
+            exp(-(inputs.delta_before_start - record_headway) / inputs.i_b_p50_anticipation * ln2)
+            - exp(-inputs.delta_before_start / inputs.i_b_p50_anticipation * ln2)) * inputs.total_anticipating
+        outputs.total_anticipated = outputs.number_anticipated.sum(axis=axes.time)
+        outputs.number_postponed = (
+            exp(-(inputs.delta_after_end - record_headway) / inputs.i_b_p50_postponement * ln2)
+            - exp(-inputs.delta_after_end / inputs.i_b_p50_postponement * ln2)) * inputs.total_postponing
+        outputs.total_postponed = outputs.number_postponed.sum(axis=axes.time)
+
+
+# Anticipating, postponing, time-shifted, mode-shifted and lost vehicles of
+# one flow (the inflow, or the vehicles starting inside the area).
+model FlowShift:
+
+    inputs:
+        flow: Timeseries
+        fraction_anticipating, fraction_postponing, fraction_mode_shifted, fraction_lost: Timeseries
+        delta_before_start, delta_after_end: Timeseries
+        i_b_p50_anticipation, i_b_p50_postponement: Index
+
+    outputs:
+        number_time_shifted, number_mode_shifted, number_lost: Timeseries
+        total_time_shifted, total_mode_shifted, total_lost: Index
+
+    compute:
+        number_anticipating = inputs.fraction_anticipating * inputs.flow
+        number_postponing = inputs.fraction_postponing * inputs.flow
+        shift = FlexibleShift(inputs: {
+            total_anticipating = number_anticipating.sum(axis=axes.time),
+            total_postponing = number_postponing.sum(axis=axes.time),
+            delta_before_start = inputs.delta_before_start, delta_after_end = inputs.delta_after_end,
+            i_b_p50_anticipation = inputs.i_b_p50_anticipation,
+            i_b_p50_postponement = inputs.i_b_p50_postponement})
+
+        outputs.number_time_shifted = shift.outputs.number_anticipated + shift.outputs.number_postponed
+        outputs.total_time_shifted = shift.outputs.total_anticipated + shift.outputs.total_postponed
+        outputs.number_mode_shifted = inputs.fraction_mode_shifted * inputs.flow
+        outputs.total_mode_shifted = outputs.number_mode_shifted.sum(axis=axes.time)
+        outputs.number_lost = inputs.fraction_lost * inputs.flow
+        outputs.total_lost = outputs.number_lost.sum(axis=axes.time)
+
+
+# Inflow and starting vehicles under the policy, and the Euro-class split of
+# the vehicles circulating in the area.
+model AreaFlows:
+
+    inputs:
+        ts, ts_inflow, ts_starting: Timeseries
+        fraction_rigid: Timeseries
+        fraction_rigid_euro_class: Index<euro, time>
+        inflow_time_shifted, starting_time_shifted: Timeseries
+        i_p_start_time, i_p_end_time, i_p_fraction_exempted: Index
+        euro_class_split: Const<euro>
+
+    outputs:
+        inflow, starting: Timeseries
+        euro_class_split_in_area: Index<euro, time>
+
+    compute:
+        in_window = inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time
+        outputs.inflow = piecewise(
+            (inputs.i_p_fraction_exempted + inputs.fraction_rigid) * inputs.ts_inflow if in_window,
+            inputs.ts_inflow + inputs.inflow_time_shifted otherwise)
+        outputs.starting = piecewise(
+            (inputs.i_p_fraction_exempted + inputs.fraction_rigid) * inputs.ts_starting if in_window,
+            inputs.ts_starting + inputs.starting_time_shifted otherwise)
+        outputs.euro_class_split_in_area = piecewise(
+            (inputs.i_p_fraction_exempted * inputs.euro_class_split + inputs.fraction_rigid_euro_class)
+                / (inputs.i_p_fraction_exempted + inputs.fraction_rigid) if in_window,
+            inputs.euro_class_split otherwise)
+
+
+# Steady-state traffic in the area (ts_solve).
+model Traffic:
+
+    inputs:
+        inflow, starting: Timeseries
+
+    outputs:
+        traffic: Timeseries
+
+    functions:
+        ts_solve
+
+    compute:
+        outputs.traffic = call ts_solve(inputs.inflow + inputs.starting)
+
+
+# Induced (latent) demand: traffic relief inside the window activates a share
+# of latent trips. The relief is reference_traffic (the as-is traffic) minus
+# this scenario's traffic; see the cross-scenario note at the top of the file.
+model InducedDemand:
+
+    inputs:
+        reference_traffic, traffic: Timeseries
+        ts_inflow, ts_starting: Timeseries
+        inflow, starting: Timeseries
+        euro_class_split: Const<euro>
+        euro_class_split_in_area: Index<euro, time>
+        delta_from_start, delta_to_end: Timeseries
+        i_b_share_induced_demand, i_b_p50_induced_demand: Index
+
+    config:
+        strategy: str = "none"
+
+    outputs:
+        induced_demand: Timeseries
+        adjusted_inflow, adjusted_starting, adjusted_traffic: Timeseries
+        adjusted_euro_class_split: Index<euro, time>
+
+    functions:
+        ts_solve
+
+    compute:
+        ln2 = 0.6931471805599453
+
+        if config.strategy == "elem_relief":
+            traffic_relief = piecewise(
+                piecewise(inputs.reference_traffic - inputs.traffic if inputs.delta_to_end < inf, 0 otherwise)
+                    if inputs.delta_from_start < inf,
+                0 otherwise)
+            # no relief at a step (relief <= 0): no induced demand there
+            decay = piecewise(
+                exp(-traffic_relief / inputs.i_b_p50_induced_demand * ln2) if traffic_relief > 0,
+                1.0 otherwise)
+            latent_inflow = inputs.i_b_share_induced_demand * inputs.ts_inflow
+            latent_starting = inputs.i_b_share_induced_demand * inputs.ts_starting
+            induced_inflow = latent_inflow - latent_inflow * decay
+            induced_starting = latent_starting - latent_starting * decay
+            outputs.induced_demand = induced_inflow + induced_starting
+            outputs.adjusted_inflow = inputs.inflow + induced_inflow
+            outputs.adjusted_starting = inputs.starting + induced_starting
+            outputs.adjusted_traffic = call ts_solve(outputs.adjusted_inflow + outputs.adjusted_starting)
+        else:
+            outputs.induced_demand = inputs.inflow - inputs.inflow
+            outputs.adjusted_inflow = inputs.inflow
+            outputs.adjusted_starting = inputs.starting
+            outputs.adjusted_traffic = inputs.traffic
+        end
+
+        # induced vehicles carry the base Euro-class split
+        outputs.adjusted_euro_class_split = piecewise(
+            piecewise(
+                (inputs.euro_class_split_in_area * (inputs.inflow + inputs.starting)
+                    + inputs.euro_class_split * outputs.induced_demand)
+                    / (outputs.adjusted_inflow + outputs.adjusted_starting) if inputs.delta_to_end < inf,
+                inputs.euro_class_split_in_area otherwise)
+                if inputs.delta_from_start < inf,
+            inputs.euro_class_split_in_area otherwise)
+
+
+# Paying vehicles and collected fees: rigid vehicles in the window pay their
+# Euro-class fee; induced vehicles all pay, at the base-split average fee.
+model Revenue:
+
+    inputs:
+        ts, ts_inflow, ts_starting: Timeseries
+        fraction_rigid: Timeseries
+        fraction_rigid_euro_class: Index<euro, time>
+        induced_demand: Timeseries
+        i_p_start_time, i_p_end_time: Index
+        i_p_cost: Index<euro>
+        euro_class_split: Const<euro>
+
+    outputs:
+        number_paying: Timeseries
+        total_paying: Index
+        # per time step, not daily totals (as in the reference implementation)
+        avg_cost, total_paid: Index
+
+    compute:
+        number_paying_rigid = piecewise(
+            inputs.fraction_rigid * (inputs.ts_inflow + inputs.ts_starting)
+                if inputs.ts >= inputs.i_p_start_time and inputs.ts <= inputs.i_p_end_time,
+            0 otherwise)
+        outputs.number_paying = number_paying_rigid + inputs.induced_demand
+        outputs.total_paying = outputs.number_paying.sum(axis=axes.time)
+
+        rigid_avg_cost = piecewise(
+            (inputs.i_p_cost * inputs.fraction_rigid_euro_class).sum(axis=axes.euro) / inputs.fraction_rigid
+                if inputs.fraction_rigid > 0,
+            0.0 otherwise)
+        induced_avg_cost = (inputs.i_p_cost * inputs.euro_class_split).sum(axis=axes.euro)
+        outputs.total_paid = number_paying_rigid.sum(axis=axes.time) * rigid_avg_cost
+            + inputs.induced_demand.sum(axis=axes.time) * induced_avg_cost
+        outputs.avg_cost = piecewise(
+            outputs.total_paid / outputs.total_paying if outputs.total_paying > 0,
+            0.0 otherwise)
+
+
+# NOx emissions: 2.5 km per vehicle at the fleet-average emission factor of
+# the Euro-class split in the area.
+model Emissions:
+
+    inputs:
+        traffic: Timeseries
+        euro_class_split: Index<euro, time>
+        euro_class_emission: Const<euro>
+
+    outputs:
+        emissions: Timeseries
+        total_emissions: Index
+
+    compute:
+        average_emissions = (inputs.euro_class_emission * inputs.euro_class_split).sum(axis=axes.euro)
+        outputs.emissions = 2.5 * average_emissions * inputs.traffic
+        outputs.total_emissions = outputs.emissions.sum(axis=axes.time)
+
+
+model BolognaMobility:
+
+    inputs:
+        # data
+        ts, ts_inflow, ts_starting: Timeseries
+        euro_class_split, euro_class_emission: Const<euro>
+        # the as-is traffic, used by induced demand (see the note at the top)
+        reference_traffic: Timeseries
+        # policy
+        i_p_start_time, i_p_end_time: Index
+        i_p_cost: Index<euro>
+        i_p_fraction_exempted: Index
+        i_p_pt_capillarity_modification, i_p_pt_frequency_modification: Index
+        i_p_pt_cost_modification, i_p_pt_time_modification: Index
+        # behaviour
+        i_b_p50_cost: Distribution
+        i_b_p50_anticipating, i_b_p50_postponing: Index
+        i_b_p50_anticipation, i_b_p50_postponement: Index
+        i_b_pt_capillarity, i_b_pt_frequency, i_b_pt_cost, i_b_pt_time: Index
+        i_b_share_induced_demand, i_b_p50_induced_demand: Index
+
+    config:
+        modal_shift: str = "tpm"
+        induced_demand: str = "none"
+
+    outputs:
+        inflow, starting, traffic, emissions: Timeseries
+        total_inflow, max_traffic, total_emissions: Index
+        total_paying, avg_cost, total_paid: Index
+        total_time_shifted, total_mode_shifted, total_lost: Index
+        total_time_shifted_inside, total_mode_shifted_inside, total_lost_inside: Index
+
+    expose:
+        traffic_before_induced_demand, induced_demand, number_paying: Timeseries
+        euro_class_split_in_area: Index<euro, time>
+
+    functions:
+        ts_solve, ts_b_choose
+
+    compute:
+        window = PolicyWindow(inputs: {
+            ts = inputs.ts, i_p_start_time = inputs.i_p_start_time, i_p_end_time = inputs.i_p_end_time})
+
+        behaviour = Behaviour(
+            inputs: {
+                ts = inputs.ts,
+                delta_from_start = window.outputs.delta_from_start, delta_to_end = window.outputs.delta_to_end,
+                i_p_start_time = inputs.i_p_start_time, i_p_end_time = inputs.i_p_end_time,
+                i_p_fraction_exempted = inputs.i_p_fraction_exempted,
+                i_p_cost = inputs.i_p_cost, euro_class_split = inputs.euro_class_split,
+                i_b_p50_cost = inputs.i_b_p50_cost,
+                i_b_p50_anticipating = inputs.i_b_p50_anticipating,
+                i_b_p50_postponing = inputs.i_b_p50_postponing,
+                i_b_pt_capillarity = inputs.i_b_pt_capillarity, i_b_pt_frequency = inputs.i_b_pt_frequency,
+                i_b_pt_cost = inputs.i_b_pt_cost, i_b_pt_time = inputs.i_b_pt_time,
+                i_p_pt_capillarity_modification = inputs.i_p_pt_capillarity_modification,
+                i_p_pt_frequency_modification = inputs.i_p_pt_frequency_modification,
+                i_p_pt_cost_modification = inputs.i_p_pt_cost_modification,
+                i_p_pt_time_modification = inputs.i_p_pt_time_modification},
+            config: {modal_shift = config.modal_shift},
+            fns: {ts_b_choose = fns.ts_b_choose})
+
+        inflow_shift = FlowShift(inputs: {
+            flow = inputs.ts_inflow,
+            fraction_anticipating = behaviour.outputs.fraction_anticipating,
+            fraction_postponing = behaviour.outputs.fraction_postponing,
+            fraction_mode_shifted = behaviour.outputs.fraction_mode_shifted,
+            fraction_lost = behaviour.outputs.fraction_lost,
+            delta_before_start = window.outputs.delta_before_start,
+            delta_after_end = window.outputs.delta_after_end,
+            i_b_p50_anticipation = inputs.i_b_p50_anticipation,
+            i_b_p50_postponement = inputs.i_b_p50_postponement})
+        starting_shift = FlowShift(inputs: {
+            flow = inputs.ts_starting,
+            fraction_anticipating = behaviour.outputs.fraction_anticipating,
+            fraction_postponing = behaviour.outputs.fraction_postponing,
+            fraction_mode_shifted = behaviour.outputs.fraction_mode_shifted,
+            fraction_lost = behaviour.outputs.fraction_lost,
+            delta_before_start = window.outputs.delta_before_start,
+            delta_after_end = window.outputs.delta_after_end,
+            i_b_p50_anticipation = inputs.i_b_p50_anticipation,
+            i_b_p50_postponement = inputs.i_b_p50_postponement})
+
+        flows = AreaFlows(inputs: {
+            ts = inputs.ts, ts_inflow = inputs.ts_inflow, ts_starting = inputs.ts_starting,
+            fraction_rigid = behaviour.outputs.fraction_rigid,
+            fraction_rigid_euro_class = behaviour.outputs.fraction_rigid_euro_class,
+            inflow_time_shifted = inflow_shift.outputs.number_time_shifted,
+            starting_time_shifted = starting_shift.outputs.number_time_shifted,
+            i_p_start_time = inputs.i_p_start_time, i_p_end_time = inputs.i_p_end_time,
+            i_p_fraction_exempted = inputs.i_p_fraction_exempted,
+            euro_class_split = inputs.euro_class_split})
+
+        traffic_model = Traffic(
+            inputs: {inflow = flows.outputs.inflow, starting = flows.outputs.starting},
+            fns: {ts_solve = fns.ts_solve})
+
+        induced = InducedDemand(
+            inputs: {
+                reference_traffic = inputs.reference_traffic, traffic = traffic_model.outputs.traffic,
+                ts_inflow = inputs.ts_inflow, ts_starting = inputs.ts_starting,
+                inflow = flows.outputs.inflow, starting = flows.outputs.starting,
+                euro_class_split = inputs.euro_class_split,
+                euro_class_split_in_area = flows.outputs.euro_class_split_in_area,
+                delta_from_start = window.outputs.delta_from_start, delta_to_end = window.outputs.delta_to_end,
+                i_b_share_induced_demand = inputs.i_b_share_induced_demand,
+                i_b_p50_induced_demand = inputs.i_b_p50_induced_demand},
+            config: {strategy = config.induced_demand},
+            fns: {ts_solve = fns.ts_solve})
+
+        revenue = Revenue(inputs: {
+            ts = inputs.ts, ts_inflow = inputs.ts_inflow, ts_starting = inputs.ts_starting,
+            fraction_rigid = behaviour.outputs.fraction_rigid,
+            fraction_rigid_euro_class = behaviour.outputs.fraction_rigid_euro_class,
+            induced_demand = induced.outputs.induced_demand,
+            i_p_start_time = inputs.i_p_start_time, i_p_end_time = inputs.i_p_end_time,
+            i_p_cost = inputs.i_p_cost, euro_class_split = inputs.euro_class_split})
+
+        emissions_model = Emissions(inputs: {
+            traffic = induced.outputs.adjusted_traffic,
+            euro_class_split = induced.outputs.adjusted_euro_class_split,
+            euro_class_emission = inputs.euro_class_emission})
+
+        outputs.inflow = induced.outputs.adjusted_inflow
+        outputs.starting = induced.outputs.adjusted_starting
+        outputs.traffic = induced.outputs.adjusted_traffic
+        outputs.emissions = emissions_model.outputs.emissions
+        outputs.total_inflow = outputs.inflow.sum(axis=axes.time)
+        outputs.max_traffic = outputs.traffic.max(axis=axes.time)
+        outputs.total_emissions = emissions_model.outputs.total_emissions
+        outputs.total_paying = revenue.outputs.total_paying
+        outputs.avg_cost = revenue.outputs.avg_cost
+        outputs.total_paid = revenue.outputs.total_paid
+        outputs.total_time_shifted = inflow_shift.outputs.total_time_shifted
+        outputs.total_mode_shifted = inflow_shift.outputs.total_mode_shifted
+        outputs.total_lost = inflow_shift.outputs.total_lost
+        outputs.total_time_shifted_inside = starting_shift.outputs.total_time_shifted
+        outputs.total_mode_shifted_inside = starting_shift.outputs.total_mode_shifted
+        outputs.total_lost_inside = starting_shift.outputs.total_lost
+
+        expose.traffic_before_induced_demand = traffic_model.outputs.traffic
+        expose.induced_demand = induced.outputs.induced_demand
+        expose.number_paying = revenue.outputs.number_paying
+        expose.euro_class_split_in_area = flows.outputs.euro_class_split_in_area
