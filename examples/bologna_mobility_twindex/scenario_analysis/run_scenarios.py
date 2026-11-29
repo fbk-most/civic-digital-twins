@@ -96,7 +96,7 @@ def compute_global_kpis(what_if: Run, as_is: Run, name: str) -> dict[str, float]
 
     policy, _, _ = scenario_settings(name)
     window_abs, window_rel = _traffic_within_policy_hours(what_if, as_is, policy["start_time"], policy["end_time"])
-    avg_cost_mean = float(what_if.series("avg_cost").mean())
+    avg_cost_mean = float(what_if.scalar("avg_cost").mean())
     return {
         "Inflow difference abs [k veh/day]": round(int(diff("total_inflow").mean()) / 1000, 1),
         "Inflow difference rel [%/day]": round(
@@ -122,7 +122,7 @@ def compute_global_kpis(what_if: Run, as_is: Run, name: str) -> dict[str, float]
         "Paying inflow [k veh/day]": round(int(what_if.scalar("total_paying").mean()) / 1000, 1)
         if avg_cost_mean > 0
         else 0,
-        "Collected fees [€/day]": int(what_if.series("total_paid").mean()),
+        "Collected fees [€/day]": int(what_if.scalar("total_paid").mean()),
         "Time-shifted abs [k veh/day]": shifted("time_shifted"),
         "Mode-shifted abs [k veh/day]": shifted("mode_shifted"),
         "Lost abs [k veh/day]": shifted("lost"),
