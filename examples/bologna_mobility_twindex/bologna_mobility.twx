@@ -355,9 +355,7 @@ model Revenue:
 
     outputs:
         number_paying: Timeseries
-        total_paying: Index
-        # per time step, not daily totals (as in the reference implementation)
-        avg_cost, total_paid: Index
+        total_paying, avg_cost, total_paid: Index
 
     compute:
         number_paying_rigid = piecewise(
@@ -367,20 +365,22 @@ model Revenue:
         outputs.number_paying = number_paying_rigid + inputs.induced_demand
         outputs.total_paying = outputs.number_paying.sum(axis=axes.time)
 
+        # average fee of the rigid vehicles at each step
         rigid_avg_cost = piecewise(
             (inputs.i_p_cost * inputs.fraction_rigid_euro_class).sum(axis=axes.euro) / inputs.fraction_rigid
                 if inputs.fraction_rigid > 0,
             0.0 otherwise)
         induced_avg_cost = (inputs.i_p_cost * inputs.euro_class_split).sum(axis=axes.euro)
-        outputs.total_paid = number_paying_rigid.sum(axis=axes.time) * rigid_avg_cost
+        outputs.total_paid = (number_paying_rigid * rigid_avg_cost).sum(axis=axes.time)
             + inputs.induced_demand.sum(axis=axes.time) * induced_avg_cost
         outputs.avg_cost = piecewise(
             outputs.total_paid / outputs.total_paying if outputs.total_paying > 0,
             0.0 otherwise)
 
 
-# NOx emissions: 2.5 km per vehicle at the fleet-average emission factor of
-# the Euro-class split in the area.
+# NOx emissions: every vehicle in the area travels 2.5 km per 5-minute step
+# (30 km/h), at the fleet-average emission factor (g/km) of the Euro-class
+# split in the area.
 model Emissions:
 
     inputs:

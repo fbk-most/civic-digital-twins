@@ -65,8 +65,10 @@ def test_induced_demand_without_reference_traffic_is_rejected():
 
 
 _REFERENCE = Path(__file__).parent / "fixtures" / "bologna_mobility_reference.csv"
-_SERIES = ("inflow", "traffic", "emissions", "avg_cost", "total_paid")
+_SERIES = ("inflow", "traffic", "emissions")
 _SCALARS = (
+    "avg_cost",
+    "total_paid",
     "total_inflow",
     "max_traffic",
     "total_emissions",
