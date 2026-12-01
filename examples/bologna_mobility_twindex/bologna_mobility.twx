@@ -261,20 +261,23 @@ model AreaFlows:
             inputs.euro_class_split otherwise)
 
 
-# Steady-state traffic in the area (ts_solve).
+# Traffic in the area. area_traffic receives the inflow and starting of the
+# scenario and those of the data (the as-is); the model builder chooses its
+# implementation: the steady-state estimate ts_solve, or a traffic simulator.
 model Traffic:
 
     inputs:
         inflow, starting: Timeseries
+        ts_inflow, ts_starting: Timeseries
 
     outputs:
         traffic: Timeseries
 
     functions:
-        ts_solve
+        area_traffic
 
     compute:
-        outputs.traffic = call ts_solve(inputs.inflow + inputs.starting)
+        outputs.traffic = call area_traffic(inputs.inflow, inputs.starting, inputs.ts_inflow, inputs.ts_starting)
 
 
 # Induced (latent) demand: traffic relief inside the window activates a share
@@ -300,7 +303,7 @@ model InducedDemand:
         adjusted_euro_class_split: Index<euro, time>
 
     functions:
-        ts_solve
+        area_traffic
 
     compute:
         ln2 = 0.6931471805599453
@@ -321,7 +324,8 @@ model InducedDemand:
             outputs.induced_demand = induced_inflow + induced_starting
             outputs.adjusted_inflow = inputs.inflow + induced_inflow
             outputs.adjusted_starting = inputs.starting + induced_starting
-            outputs.adjusted_traffic = call ts_solve(outputs.adjusted_inflow + outputs.adjusted_starting)
+            outputs.adjusted_traffic = call area_traffic(
+                outputs.adjusted_inflow, outputs.adjusted_starting, inputs.ts_inflow, inputs.ts_starting)
         else:
             outputs.induced_demand = inputs.inflow - inputs.inflow
             outputs.adjusted_inflow = inputs.inflow
@@ -435,7 +439,7 @@ model BolognaMobility:
         euro_class_split_in_area: Index<euro, time>
 
     functions:
-        ts_solve, ts_b_choose
+        area_traffic, ts_b_choose
 
     compute:
         window = PolicyWindow(inputs: {
@@ -492,8 +496,10 @@ model BolognaMobility:
             euro_class_split = inputs.euro_class_split})
 
         traffic_model = Traffic(
-            inputs: {inflow = flows.outputs.inflow, starting = flows.outputs.starting},
-            fns: {ts_solve = fns.ts_solve})
+            inputs: {
+                inflow = flows.outputs.inflow, starting = flows.outputs.starting,
+                ts_inflow = inputs.ts_inflow, ts_starting = inputs.ts_starting},
+            fns: {area_traffic = fns.area_traffic})
 
         induced = InducedDemand(
             inputs: {
@@ -506,7 +512,7 @@ model BolognaMobility:
                 i_b_share_induced_demand = inputs.i_b_share_induced_demand,
                 i_b_p50_induced_demand = inputs.i_b_p50_induced_demand},
             config: {strategy = config.induced_demand},
-            fns: {ts_solve = fns.ts_solve})
+            fns: {area_traffic = fns.area_traffic})
 
         revenue = Revenue(inputs: {
             ts = inputs.ts, ts_inflow = inputs.ts_inflow, ts_starting = inputs.ts_starting,

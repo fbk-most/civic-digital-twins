@@ -8,6 +8,10 @@ study. With ``induced_demand="elem_relief"`` a what-if needs the as-is
 traffic (``reference_traffic``), taken from the result of the as-is
 evaluation; see the note at the top of ``bologna_mobility.twx``.
 
+Traffic is computed by the model function ``area_traffic``: by default the
+steady-state estimate ``ts_solve``; pass ``area_traffic=`` to use another
+implementation, such as the traffic simulator of ``simulator.py``.
+
 Compiling the ``.twx`` runs ``ruff format`` from ``PATH``, so run this
 code through ``uv run`` (or with the virtual environment activated).
 """
@@ -19,15 +23,15 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
-from civic_digital_twins.dt_model import ConstIndex, DistributionIndex, Index, NumpyBackend, TimeseriesIndex
+from civic_digital_twins.dt_model import ConstIndex, DistributionIndex, Functor, Index, NumpyBackend, TimeseriesIndex
 from civic_digital_twins.twindex import compile_source
 
 from .data import euro_class_emission, euro_class_split, vehicle_inflow, vehicle_starting
-from .functions import ts_b_choose, ts_solve
+from .functions import area_traffic, ts_b_choose
 
 MODEL_SOURCE = Path(__file__).with_name("bologna_mobility.twx")
 
-FUNCTIONS = {"ts_solve": NumpyBackend.adapt(ts_solve), "ts_b_choose": NumpyBackend.adapt(ts_b_choose)}
+FUNCTIONS = {"area_traffic": NumpyBackend.adapt(area_traffic), "ts_b_choose": NumpyBackend.adapt(ts_b_choose)}
 
 EURO_CLASSES = tuple(f"euro_{e}" for e in range(7))
 
@@ -77,9 +81,18 @@ def seconds(clock: str) -> float:
     return float(hours * 3600 + minutes * 60 + secs)
 
 
-def as_is_model(behaviour: dict[str, Any] | None = None, *, modal_shift: str = "tpm") -> Any:
+def as_is_model(
+    behaviour: dict[str, Any] | None = None, *, modal_shift: str = "tpm", area_traffic: Functor | None = None
+) -> Any:
     """Build the as-is scenario: neutral policy, no induced demand."""
-    return _build(AS_IS_POLICY, behaviour, modal_shift=modal_shift, induced_demand="none", reference_traffic=None)
+    return _build(
+        AS_IS_POLICY,
+        behaviour,
+        modal_shift=modal_shift,
+        induced_demand="none",
+        reference_traffic=None,
+        area_traffic=area_traffic,
+    )
 
 
 def what_if_model(
@@ -89,11 +102,13 @@ def what_if_model(
     modal_shift: str = "tpm",
     induced_demand: str = "none",
     reference_traffic: np.ndarray | None = None,
+    area_traffic: Functor | None = None,
 ) -> Any:
     """Build a what-if scenario; *policy* and *behaviour* override the defaults key by key.
 
     *reference_traffic* is the as-is traffic (one value per time step),
-    required when *induced_demand* is ``"elem_relief"``.
+    required when *induced_demand* is ``"elem_relief"``. *area_traffic*
+    replaces the default traffic function.
     """
     if induced_demand == "elem_relief" and reference_traffic is None:
         raise ValueError('induced_demand="elem_relief" needs reference_traffic: the traffic of the as-is scenario')
@@ -103,6 +118,7 @@ def what_if_model(
         modal_shift=modal_shift,
         induced_demand=induced_demand,
         reference_traffic=reference_traffic,
+        area_traffic=area_traffic,
     )
 
 
@@ -113,6 +129,7 @@ def _build(
     modal_shift: str,
     induced_demand: str,
     reference_traffic: np.ndarray | None,
+    area_traffic: Functor | None,
 ) -> Any:
     ns = model_module()
     model_class, euro = ns["BolognaMobility"], ns["EURO_AXIS"]
@@ -156,5 +173,5 @@ def _build(
     return model_class(
         inputs=inputs,
         config=model_class.Config(modal_shift=modal_shift, induced_demand=induced_demand),
-        fns=model_class.Functions(**FUNCTIONS),
+        fns=model_class.Functions(**{**FUNCTIONS, **({"area_traffic": area_traffic} if area_traffic else {})}),
     )

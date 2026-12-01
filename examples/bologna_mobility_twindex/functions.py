@@ -30,6 +30,13 @@ def ts_solve(
     return series
 
 
+def area_traffic(
+    inflow: np.ndarray, starting: np.ndarray, base_inflow: np.ndarray, base_starting: np.ndarray
+) -> np.ndarray:
+    """Traffic in the area: the steady-state estimate of :func:`ts_solve` (the base flows are not used)."""
+    return ts_solve(inflow + starting)
+
+
 def ts_b_choose(w_a: np.ndarray, *list_w_b: np.ndarray) -> np.ndarray:
     """Competitive probability allocation across behaviour fractions."""
     if np.all(w_a == 1):

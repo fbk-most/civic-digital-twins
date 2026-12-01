@@ -42,6 +42,22 @@ uv run python examples/bologna_mobility_twindex/scenario_analysis/run_scenarios.
 uv run python examples/bologna_mobility_twindex/scenario_analysis/run_scenarios.py --plot
 ```
 
+With traffic from the traffic simulator (see the parent README), on the
+simulator data in `DIR`:
+
+```bash
+# one simulation per evaluation, on the first population, with the flows averaged over the samples
+uv run python examples/bologna_mobility_twindex/scenario_analysis/run_scenarios.py --simulator DIR
+
+# one simulation per sample (20 per what-if, about a minute and a half each), on 20 populations
+uv run python examples/bologna_mobility_twindex/scenario_analysis/run_scenarios.py --simulator DIR \
+    --populations 20 --per-sample
+```
+
+The as-is traffic averages the as-is runs of the populations. Routes are
+recomputed every 120 seconds (`--route-refresh SECONDS` to change it). The output then goes to `output/simulator/`, in
+the same layout.
+
 `output/` is created next to `run_scenarios.py`:
 
 ```
@@ -52,5 +68,5 @@ output/
     └── plot_u_<scenario>_<quantity>.png   # one scenario with its uncertainty band
 ```
 
-The KPI table equals `expected_global_kpis_scenarios.csv`
+Without the simulator, the KPI table equals `expected_global_kpis_scenarios.csv`
 (`tests/twindex/test_bologna_scenario_analysis.py` checks it).

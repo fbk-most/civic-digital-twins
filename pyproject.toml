@@ -74,6 +74,7 @@ twindex = [
 
 # Developer tools: testing, linting, type checking, visualization
 dev = [
+    "fast-traffic-simulator>=0.2,<0.3",  # traffic simulator used by the Bologna mobility example
     "matplotlib>=3.11.1",
     "pandas>=3.0.5",         # used by examples, not by the library itself
     "pyright>=1.1.414",      # static type checker
