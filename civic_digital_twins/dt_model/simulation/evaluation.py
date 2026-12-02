@@ -144,9 +144,29 @@ def _resolve_domain_extents(
     return tuple(extents)
 
 
+def _align_leaf(name: str, value: np.ndarray, axes: tuple[Axis, ...], domain_axes: tuple[Axis, ...]) -> np.ndarray:
+    """Align a leaf value to the DOMAIN block, naming the value if it disagrees with a declared length.
+
+    A length may be declared by another node of the evaluation (e.g. an
+    operator's axis argument), so the value's own construction-time check
+    cannot catch the disagreement.
+    """
+    try:
+        return executor.align_to_domain_block(value, axes, domain_axes)
+    except ValueError as exc:
+        raise ValueError(f"{name!r}: {exc}") from None
+
+
 def _domain_axes_of(nodes: Iterable[graph.Node]) -> tuple[Axis, ...]:
-    """Return the canonical DOMAIN axes carried by any of *nodes*."""
-    return _canonical_domain_order(ax for n in nodes for ax in filter_by_role(n.output_axes, DOMAIN))
+    """Return the canonical DOMAIN axes carried by, or given as axis arguments to, any of *nodes*.
+
+    An operator's axis argument may declare more than the operand carries
+    (e.g. ``sum(axis=DomainAxis("time", type=TimeType(length=3)))``); its
+    declaration is merged into the evaluation's axis like any other.
+    """
+    return _canonical_domain_order(
+        ax for n in nodes for ax in filter_by_role((*n.output_axes, *n.axis_arguments), DOMAIN)
+    )
 
 
 class EvaluationResult:
@@ -751,8 +771,7 @@ class Evaluation:
         # would otherwise broadcast onto the last domain axis instead of x.
         if n_domain:
             scenario_subs = {
-                node: executor.align_to_domain_block(val, node.output_axes, domain_axes)
-                for node, val in scenario_subs.items()
+                node: _align_leaf(node.name, val, node.output_axes, domain_axes) for node, val in scenario_subs.items()
             }
 
         # Separate callable entries (correlated axes) from plain array entries.
@@ -890,7 +909,7 @@ class Evaluation:
                 # hand, so it broadcasts with timeseries (T,) nodes:
                 # (S, 1) × (T,) → (S, T).
                 if n_domain:
-                    batched = executor.align_to_domain_block(batched, idx.output_axes, domain_axes)
+                    batched = _align_leaf(idx.name, batched, idx.output_axes, domain_axes)
                 # Prepend n_params PARAMETER singletons so ENSEMBLE arrays
                 # broadcast correctly against the (*PARAMETER, *ENSEMBLE) layout.
                 param_singletons = (1,) * n_params
@@ -963,7 +982,7 @@ class Evaluation:
             for node in dict.fromkeys(n for r in plan.regions for n in r.nodes):
                 if isinstance(node, graph.array_constant):
                     leaves.append(
-                        (node, executor.align_to_domain_block(np.asarray(node.values), node.output_axes, domain_axes))
+                        (node, _align_leaf(node.name, np.asarray(node.values), node.output_axes, domain_axes))
                     )
                 elif isinstance(node, graph.array_placeholder) and node in initial_values:
                     leaves.append((node, np.asarray(initial_values[node])))

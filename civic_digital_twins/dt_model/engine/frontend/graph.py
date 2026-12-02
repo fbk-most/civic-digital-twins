@@ -326,6 +326,18 @@ class Node[T]:
         """
         return ()
 
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Axes this node's operator is given as arguments (e.g. the axis of a reduction).
+
+        An axis argument names an axis of the operand, and its declaration
+        (``length=``, ``labels=``) applies to that axis like the operand's
+        own; a reduction removes the axis from ``output_axes``, so this is
+        where its declaration is found. Nodes without axis arguments return
+        ``()``.
+        """
+        return ()
+
     def maybe_set_name(self, name: str) -> None:
         """Set the node name unless it has already been set."""
         self.name = self.name if self.name else name
@@ -1203,6 +1215,11 @@ class ProjectionOp[T](Node[T]):
         self.node = node
         self.axis = axis
 
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis being reduced."""
+        return (self.axis,)
+
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:
         """Return input axes minus the axis being reduced."""
@@ -1436,6 +1453,11 @@ class AxisOp[T](Node[T]):
         self.node = node
         self.axis = axis
 
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis operated along."""
+        return (self.axis,)
+
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:
         """Propagate the operand's axes unchanged."""
@@ -1577,6 +1599,11 @@ class laplacian[T](Node[T]):
         self.spacings = spacings
         self.boundaries = boundaries
 
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axes the Laplacian is taken over."""
+        return self.axes
+
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:
         """Propagate the operand's axes unchanged."""
@@ -1696,6 +1723,11 @@ class replace_axes[T](Node[T]):
         self.node = node
         self.mapping = pairs
         self._output_axes = tuple(by_source.get(ax, ax) for ax in carried)
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the source and target axes of every pair."""
+        return tuple(ax for pair in self.mapping for ax in pair)
 
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:

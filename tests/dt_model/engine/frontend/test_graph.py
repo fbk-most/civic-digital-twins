@@ -922,6 +922,32 @@ def test_axis_eq_returns_not_implemented_for_non_axis():
     assert result is NotImplemented
 
 
+_ARG_X = Axis("x", DOMAIN)
+_ARG_Y = Axis("y", DOMAIN)
+
+
+@pytest.mark.parametrize(
+    ("build", "expected"),
+    [
+        pytest.param(lambda v: graph.constant(1.0), (), id="no-axis-argument"),
+        pytest.param(lambda v: graph.project_using_sum(v, _ARG_X), (_ARG_X,), id="projection"),
+        pytest.param(lambda v: graph.cumulative(v, _ARG_Y), (_ARG_Y,), id="axis-op"),
+        pytest.param(
+            lambda v: graph.laplacian(v, (_ARG_X, _ARG_Y), (1.0, 1.0), (Reflect, Reflect)),
+            (_ARG_X, _ARG_Y),
+            id="laplacian",
+        ),
+        pytest.param(
+            lambda v: v.replace_axis(_ARG_X, Axis("z", DOMAIN)), (_ARG_X, Axis("z", DOMAIN)), id="replace-axes"
+        ),
+    ],
+)
+def test_axis_arguments(build, expected):
+    """axis_arguments lists the axes an operator is given, even those it removes from output_axes."""
+    v = graph.placeholder("v").broadcast(_ARG_X, _ARG_Y)
+    assert build(v).axis_arguments == expected
+
+
 def test_where_output_axes_propagates_time_axis():
     """where.output_axes returns the union of condition, then, and otherwise axes."""
     time_axis = Axis("time", DOMAIN)

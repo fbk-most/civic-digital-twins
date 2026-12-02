@@ -15,7 +15,16 @@ from civic_digital_twins.dt_model import (
     inputs,
     outputs,
 )
-from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis, DomainAxis, SequenceType, SetType, SpaceType
+from civic_digital_twins.dt_model.axes import (
+    DOMAIN,
+    TIME_AXIS,
+    Axis,
+    DomainAxis,
+    SequenceType,
+    SetType,
+    SpaceType,
+    TimeType,
+)
 from civic_digital_twins.dt_model.engine.frontend import graph
 from civic_digital_twins.dt_model.engine.numpybackend.executor import align_to_domain_block
 
@@ -464,6 +473,48 @@ def test_conflicting_same_name_axes_across_unrelated_outputs_raise():
 
     with pytest.raises(ValueError, match=r"axis 't' is declared with conflicting types"):
         _evaluate(Clash(inputs=Clash.Inputs()))
+
+
+TIME3 = DomainAxis("time", type=TimeType(length=3))
+
+
+def _sum_over_time3(value):
+    """Evaluate the sum of *value* (over the untyped time axis) along an axis argument declaring length 3."""
+
+    @define("Total")
+    class Total(Model):
+        @inputs
+        class Inputs:
+            v: Index
+
+        @outputs
+        class Outputs:
+            total: Index
+
+        def compute(self, inputs):
+            return Total.Outputs(total=Index("total", inputs.v.sum(axis=TIME3)))
+
+    m = Total(inputs=Total.Inputs(v=Index("v", value, axes=(TIME_AXIS,))))
+    return float(_evaluate(m).expected(m.outputs.total).values)
+
+
+def test_axis_argument_length_applies_to_the_evaluation():
+    """A length declared on an operator's axis argument is the axis's length: a size-1 value is read at it."""
+    assert _sum_over_time3(np.full(1, 2.0)) == 6.0
+
+
+def test_value_disagreeing_with_an_axis_argument_length_raises():
+    """A value whose size is neither 1 nor the length an axis argument declares is an error naming it."""
+    with pytest.raises(ValueError, match=r"'v': axis 'time' declares length=3, but got dimension size 4"):
+        _sum_over_time3(np.ones(4))
+
+
+def test_axis_argument_labels_reach_the_result():
+    """Labels declared on an operator's axis argument label the result, though the operand's axis is untyped."""
+    zone = DomainAxis("zone", type=SetType(labels=("centre", "north", "south")))
+    load = ConstIndex("load", np.array([1.0, 2.0, 3.0]), axes=(DomainAxis("zone"),))
+    m, result = _evaluate_output(lambda: Index("running", load.cumulative(axis=zone)))
+    assert float(result.expected(m.outputs.out).sel(zone="north").values) == 3.0
 
 
 def test_labels_declared_on_a_formula_reach_the_result():
