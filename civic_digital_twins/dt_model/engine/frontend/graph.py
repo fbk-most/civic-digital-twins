@@ -183,11 +183,11 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Protocol, cast, runtime_checkable
+from typing import NamedTuple, Protocol, cast, runtime_checkable
 
 from numpy.typing import ArrayLike
 
-from ...axes import Axis, BoundaryCondition, Reflect, refine_axis, replaced_axis, union_axes
+from ...axes import DOMAIN, Axis, BoundaryCondition, Reflect, refine_axis, replaced_axis, union_axes
 from .. import atomic, compileflags
 
 Scalar = bool | float | int | str
@@ -1743,6 +1743,20 @@ class replace_axes[T](Node[T]):
 # User-defined functions
 
 
+def _axis_names(axes: Sequence[Axis]) -> str:
+    """Format *axes* by name, e.g. ``(zone, time)``, for error messages."""
+    return "(" + ", ".join(ax.name for ax in axes) + ("," if len(axes) == 1 else "") + ")"
+
+
+def _check_signature_axes(name: str, what: str, axes: tuple[Axis, ...]) -> None:
+    """Check that a declared signature entry lists DOMAIN axes, each at most once."""
+    not_domain = [ax for ax in axes if ax.role != DOMAIN]
+    if not_domain:
+        raise ValueError(f"function_call {name!r}: {what} lists {not_domain[0]!r}; a signature lists DOMAIN axes only")
+    if len(set(axes)) != len(axes):
+        raise ValueError(f"function_call {name!r}: {what}={_axis_names(axes)} lists an axis more than once")
+
+
 @runtime_checkable
 class HasAxisSignature(Protocol):
     """Protocol for objects declaring an axis signature for a user-defined function.
@@ -1758,6 +1772,17 @@ class HasAxisSignature(Protocol):
     input_axes: tuple[tuple[Axis, ...], ...] | None
 
 
+class FunctionSignature(NamedTuple):
+    """The DOMAIN axes of a user-defined function's arguments and result, in the function's order.
+
+    ``inputs`` holds one tuple per argument (positional arguments first, then
+    keyword arguments in call order); ``output`` is the result's axes.
+    """
+
+    inputs: tuple[tuple[Axis, ...], ...]
+    output: tuple[Axis, ...]
+
+
 class function_call[T](Node[T]):
     """
     Represent calling a user-defined function.
@@ -1767,13 +1792,18 @@ class function_call[T](Node[T]):
     When evaluating the DAG, the programmer is responsible for
     providing the corresponding function binding.
 
-    By default ``output_axes`` is the conservative union of all input axes,
-    which can over-estimate — a function that reduces its input still reports
-    the reduced axis. Passing the bound ``functor=`` (the same object later
-    supplied at evaluation time) makes the inference exact: a declared
-    ``output_axes`` replaces the union, and a declared ``input_axes`` is
-    checked against the actual arguments right here, so a shape mismatch is a
-    graph-build error rather than a latent bug surfacing at evaluation.
+    A function may declare an axis signature (``input_axes``, one tuple per
+    argument, and ``output_axes``): which DOMAIN axes each argument carries
+    and the result carries, in the order the function addresses them.
+    Passing the bound ``functor=`` (the same object later supplied at
+    evaluation time) checks the signature against the actual arguments
+    right here, and makes the declared ``output_axes`` this node's axes. See
+    :meth:`signature_of` for the checks and for how a partial declaration
+    is completed.
+
+    Without a signature, ``output_axes`` is the conservative union of all
+    input axes, which can over-estimate — a function that reduces its input
+    still reports the reduced axis.
     """
 
     def __init__(
@@ -1786,37 +1816,91 @@ class function_call[T](Node[T]):
         super().__init__(name)
         self.args = tuple(ensure_node(a) for a in args)
         self.kwargs = {k: ensure_node(v) for k, v in kwargs.items()}
-        self._declared_output_axes = functor.output_axes if functor is not None else None
-        declared_input_axes = functor.input_axes if functor is not None else None
-        if declared_input_axes is not None:
-            self._check_input_axes(name, declared_input_axes)
+        self.signature: FunctionSignature | None = (
+            self.signature_of(functor.input_axes, functor.output_axes) if functor is not None else None
+        )
 
-    def _check_input_axes(self, name: str, declared: tuple[tuple[Axis, ...], ...]) -> None:
-        """Verify each argument's axes against the functor's declared ``input_axes``."""
-        actual = (*self.args, *self.kwargs.values())
-        if len(declared) != len(actual):
-            raise ValueError(
-                f"function_call {name!r}: the functor declares input_axes for "
-                f"{len(declared)} argument(s) but {len(actual)} were provided"
-            )
-        for position, (arg, expected) in enumerate(zip(actual, declared, strict=True)):
-            if arg.output_axes != expected:
+    @property
+    def arguments(self) -> tuple[Node, ...]:
+        """Return the arguments in signature order: positional ones, then keyword ones."""
+        return (*self.args, *self.kwargs.values())
+
+    def signature_of(
+        self,
+        input_axes: tuple[tuple[Axis, ...], ...] | None,
+        output_axes: tuple[Axis, ...] | None,
+    ) -> FunctionSignature | None:
+        """Return the complete signature a functor declaring *input_axes* and *output_axes* has for this call.
+
+        Returns ``None`` when neither is declared. Each declared axis must be
+        a DOMAIN axis, listed at most once per tuple. Each argument must carry
+        exactly the axes its ``input_axes`` entry lists, in any order (the
+        order is the function's); same-name axes must have compatible types.
+
+        A partial declaration is completed only where there is one way to do it:
+
+        * ``input_axes`` alone: every entry must list the same axes in the
+          same order, and the result carries them in that order.
+        * ``output_axes`` alone: no argument may carry more than one axis,
+          and each argument is taken over the axes it carries.
+
+        Raises
+        ------
+        ValueError
+            If the declaration does not match the arguments, or a partial
+            declaration cannot be completed.
+        """
+        if input_axes is None and output_axes is None:
+            return None
+        actual = self.arguments
+        if input_axes is None:
+            multi = [i for i, arg in enumerate(actual) if len(arg.output_axes) > 1]
+            if multi:
                 raise ValueError(
-                    f"function_call {name!r}: argument {position} carries output_axes="
-                    f"{arg.output_axes!r}, but the functor declares input_axes[{position}]={expected!r}"
+                    f"function_call {self.name!r}: the functor declares output_axes but not input_axes, "
+                    f"and argument {multi[0]} carries {_axis_names(actual[multi[0]].output_axes)}: "
+                    f"declare input_axes to state the order the function expects."
                 )
+            input_axes = tuple(arg.output_axes for arg in actual)
+        if output_axes is None:
+            if not input_axes or any(entry != input_axes[0] for entry in input_axes):
+                raise ValueError(
+                    f"function_call {self.name!r}: the functor declares input_axes but not output_axes, "
+                    f"and the arguments are not all declared over the same axes in the same order: "
+                    f"declare output_axes."
+                )
+            output_axes = input_axes[0]
+        for what, axes in (
+            *((f"input_axes[{i}]", entry) for i, entry in enumerate(input_axes)),
+            ("output_axes", output_axes),
+        ):
+            _check_signature_axes(self.name, what, axes)
+        if len(input_axes) != len(actual):
+            raise ValueError(
+                f"function_call {self.name!r}: the functor declares input_axes for "
+                f"{len(input_axes)} argument(s) but {len(actual)} were provided"
+            )
+        for position, (arg, expected) in enumerate(zip(actual, input_axes, strict=True)):
+            if set(arg.output_axes) != set(expected):
+                raise ValueError(
+                    f"function_call {self.name!r}: argument {position} carries "
+                    f"{_axis_names(arg.output_axes)}, but the functor declares "
+                    f"input_axes[{position}]={_axis_names(expected)}"
+                )
+            union_axes(arg.output_axes, expected)
+        return FunctionSignature(tuple(input_axes), tuple(output_axes))
 
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:
-        """Return the functor's declared output axes, else the conservative union of input axes."""
-        if self._declared_output_axes is not None:
-            return self._declared_output_axes
-        return union_axes(*(a.output_axes for a in self.args), *(v.output_axes for v in self.kwargs.values()))
+        """Return the signature's output axes, else the conservative union of input axes."""
+        if self.signature is not None:
+            return self.signature.output
+        return union_axes(*(a.output_axes for a in self.arguments))
 
     @property
     def has_declared_output_axes(self) -> bool:
-        """Whether a functor declaring explicit ``output_axes`` was supplied at construction."""
-        return self._declared_output_axes is not None
+        """Whether a functor declaring an axis signature was supplied at construction."""
+        return self.signature is not None
 
     def __repr__(self) -> str:
         """Return a round-trippable SSA representation of the node."""

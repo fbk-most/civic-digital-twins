@@ -1016,6 +1016,77 @@ functor without colliding — this is how the `@functions` model-layer
 contract decorator (construction-time binding) coexists with the
 evaluate-time `functions=` dict shown here.
 
+### Axis Signatures: `input_axes` and `output_axes`
+
+Without a signature, a function receives each argument as the evaluation
+lays it out: the parameter and ensemble dimensions first, then one dimension
+for every DOMAIN axis of the evaluation, in the evaluation's order, with
+size 1 along the axes the argument does not vary on. Which position holds
+which axis then depends on the other axes of the model.
+
+`NumpyBackend.adapt(fn, input_axes=..., output_axes=...)` declares the
+DOMAIN axes the function works on, in the order it addresses them:
+`input_axes` holds one tuple per argument (positional arguments first,
+then keyword arguments), `output_axes` the axes of the result. With a
+signature:
+
+- each argument arrives with the parameter and ensemble dimensions first,
+  then its declared axes in the declared order, each at the axis's full
+  length; the other DOMAIN axes are removed;
+- the function returns the leading dimensions (or size 1, or none, along
+  them), then its `output_axes` in the declared order, and the executor
+  places the result in the evaluation's layout.
+
+There may be zero, one or two leading dimensions, so the function
+addresses its declared axes from the end: `axis=-1` is the last declared
+axis, `v[..., 0]` its first position.
+
+```python
+from civic_digital_twins.dt_model.axes import TIME_AXIS, DomainAxis
+
+ZONE = DomainAxis("zone")
+inflow = graph.array_constant(np.arange(12.0).reshape(3, 4), axes=(ZONE, TIME_AXIS))
+
+# Written for (zone, time): axis=-1 is time.
+peak = executor.NumpyBackend.adapt(
+    lambda v: v.max(axis=-1),
+    input_axes=((ZONE, TIME_AXIS),),
+    output_axes=(ZONE,),
+)
+peak_by_zone = graph.function_call("peak", inflow, functor=peak)
+
+# The evaluation lays its DOMAIN axes out as (time, zone).
+state = executor.State(
+    {},
+    functions={"peak": peak},
+    domain_axes=(TIME_AXIS, ZONE),
+    domain_extents=(4, 3),
+)
+executor.evaluate_nodes(state, *linearize.forest(peak_by_zone))
+assert state.values[peak_by_zone].tolist() == [[3.0, 7.0, 11.0]]
+```
+
+Passing the functor as `functor=` to `graph.function_call` checks the
+signature when the graph is built: each argument must carry exactly the
+axes declared for it, in any order, and the call's `output_axes` are the
+declared ones. A functor supplied only at evaluation applies its signature
+too, provided its `output_axes` are among the axes the call carries; when
+both declare one, the two must be equal.
+
+A partial declaration is completed only where there is one way to do it:
+`input_axes` alone, when every argument is declared over the same axes in
+the same order (the result carries them, in that order); `output_axes`
+alone, when no argument carries more than one axis. Otherwise
+`ValueError` asks for the missing half.
+
+Every function result is checked against the evaluation's layout:
+dimensions before the DOMAIN axes that do not broadcast to the arguments',
+or a size other than 1 or the axis's length, raise `InvalidFunctionResult`
+(a `ValueError`) naming the function and the axis. With
+`DTMODEL_ENGINE_FLAGS=trace`, the printed code lays out the arguments with
+`_to_signature` and the result with `_from_signature`, as the executor
+does.
+
 ## Error Handling
 
 - The topological sorting algorithm will detect cycles

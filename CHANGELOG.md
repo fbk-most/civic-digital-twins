@@ -75,6 +75,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluation's lengths, the generated code expands operands as the executor
   does (`kernels.expand_to_extent`), so `DTMODEL_ENGINE_FLAGS=trace` output
   replays to the printed values.
+- `graph.FunctionSignature`, `function_call.signature` and
+  `function_call.signature_of(input_axes, output_axes)` — the complete axis
+  signature of a call (see *Function axis signatures* under Changed).
+  `kernels.to_signature` and `kernels.from_signature` lay out a function's
+  arguments and result; `numpy_ast.graph_node_to_numpy_code(..., signature=)`
+  renders them, so trace output replays a signed function as the executor
+  calls it.
 
 ### Changed
 
@@ -121,6 +128,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the formula carries untyped) is attached to the formula through
   `broadcast_to`, so its value carries the declared type.
 
+**Function axis signatures**
+
+- **Breaking:** a function declaring `input_axes`/`output_axes`
+  (`NumpyBackend.adapt`) receives each argument with the parameter and
+  ensemble dimensions first, then the argument's declared axes in the
+  declared order, each at the axis's full length, without the other DOMAIN
+  axes; it returns the leading dimensions followed by `output_axes` in the
+  declared order, and the executor places the result in the evaluation's
+  layout. In 0.12.0 it received each argument in the evaluation's layout, with
+  the DOMAIN axes sorted by name and size 1 along the axes the argument does
+  not carry. A signed function addresses its declared axes from the end
+  (`axis=-1`, `v[..., 0]`).
+- **Breaking:** each argument must carry the axes its `input_axes` entry
+  lists, in any order, with compatible types; 0.12.0 required the same order.
+  A partial declaration is completed only where there is one way to do it:
+  `input_axes` alone when every entry lists the same axes in the same order,
+  `output_axes` alone when no argument carries more than one axis. Otherwise
+  `ValueError` asks for the missing half.
+- **Breaking:** the signature of the functor supplied at evaluation applies.
+  If the call was also built with `functor=`, the two must be equal; a
+  signature declared only at evaluation must not add output axes to the
+  call's. `ValueError` otherwise, naming the function.
+- **Breaking:** every function result is checked against the evaluation's
+  layout. Dimensions before the DOMAIN axes that do not broadcast to the
+  arguments', or a size other than 1 or the axis's length (or other than 1
+  along an axis the call does not carry), raise `InvalidFunctionResult`
+  naming the function and the axis. `InvalidFunctionResult` is a
+  `ValueError`.
+
 **Result readers**
 
 - `EvaluationResult.layout_of(index)` describes the `LabeledArray` returned
@@ -154,6 +190,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deprecated positional `sel()`) accept NumPy integers.
 - `numpy_ast` rendered `project_using_quantile` as `np.quantile(q, x, ...)`,
   computing the quantile of the scalar `q`; it renders `np.quantile(x, q, ...)`.
+- A function result that did not fit the evaluation's layout raised
+  `AssertionError` after the evaluation, and under `python -O` the evaluation
+  completed with the wrong axis length; it raises `InvalidFunctionResult`
+  when the function returns.
 
 ## [0.12.0] - 2026-09-23
 

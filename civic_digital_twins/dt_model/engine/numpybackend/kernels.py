@@ -13,10 +13,11 @@ reach without duplicating it — two independent copies would drift the first
 time either one got a bugfix or optimization the other didn't. This module is
 that one place.
 
-``expand_to_extent`` and ``replace_axes`` are shared for the same reason: the
-executor applies them (the first to the operand of every axis-aware
-operator), and the debug codegen must render those calls for the printed
-code to reproduce the evaluation.
+``expand_to_extent``, ``replace_axes``, ``to_signature`` and
+``from_signature`` are shared for the same reason: the executor applies them
+(the first to the operand of every axis-aware operator, the last two around
+a function with a declared axis signature), and the debug codegen must
+render those calls for the printed code to reproduce the evaluation.
 
 ``executor.py`` already imports ``numpy_ast`` (for trace printing), so
 ``numpy_ast`` importing back from ``executor`` would cycle; both instead
@@ -69,6 +70,70 @@ def expand_to_extent(x: np.ndarray, axes: tuple[int, ...], domain_extents: tuple
     if tuple(shape) == arr.shape:
         return arr
     return np.broadcast_to(arr, tuple(shape))
+
+
+def to_signature(x: np.ndarray, axes: tuple[int, ...], n_domain: int) -> np.ndarray:
+    """Return *x* with the DOMAIN dimensions *axes* last, in the order given, and its other DOMAIN dimensions removed.
+
+    This is how a function with a declared axis signature receives an
+    argument: the dimensions before the DOMAIN block (parameters, ensemble)
+    stay first, followed by the axes the function declares for the argument,
+    in its order.
+
+    Args:
+        x: The argument. Its trailing dimensions are matched to the trailing
+            DOMAIN axes, as in :func:`expand_to_extent`.
+        axes: The DOMAIN dimensions to keep, as negative offsets from the end
+            (as returned by :func:`~...axes.domain_axis_position`).
+        n_domain: The number of DOMAIN axes.
+
+    Raises
+    ------
+    ValueError
+        If a removed dimension has a size other than 1: the argument varies
+        along an axis it is not declared over.
+    """
+    arr = _align_to_domain(np.asarray(x), n_domain)
+    k = len(axes)
+    arr = np.moveaxis(arr, [arr.ndim + a for a in axes], list(range(arr.ndim - k, arr.ndim)))
+    lead = arr.ndim - n_domain
+    removed = arr.shape[lead : arr.ndim - k]
+    if any(size != 1 for size in removed):
+        raise ValueError(f"the value has shape {np.shape(x)}: it varies along an axis it is not declared over")
+    return arr.reshape(arr.shape[:lead] + arr.shape[arr.ndim - k :])
+
+
+def from_signature(y: np.ndarray, axes: tuple[int, ...], n_domain: int) -> np.ndarray:
+    """Return a function result *y* laid out on the DOMAIN block: the inverse of :func:`to_signature`.
+
+    Args:
+        y: The result: leading dimensions (parameters, ensemble), then one
+            dimension per declared output axis, in the declared order.
+        axes: The DOMAIN dimension of each declared output axis, as negative
+            offsets from the end.
+        n_domain: The number of DOMAIN axes.
+
+    Returns
+    -------
+        *y* with its declared dimensions moved to their DOMAIN positions and
+        size 1 along the other DOMAIN axes.
+
+    Raises
+    ------
+    ValueError
+        If *y* has fewer dimensions than declared output axes.
+    """
+    arr = np.asarray(y)
+    k = len(axes)
+    if arr.ndim < k:
+        raise ValueError(f"the result has shape {arr.shape}, with fewer dimensions than the {k} declared output axes")
+    lead = arr.ndim - k
+    order = sorted(range(k), key=lambda i: axes[i])
+    arr = np.moveaxis(arr, [lead + i for i in order], list(range(lead, arr.ndim)))
+    shape = list(arr.shape[:lead]) + [1] * n_domain
+    for j, i in enumerate(order):
+        shape[lead + n_domain + axes[i]] = arr.shape[lead + j]
+    return arr.reshape(shape)
 
 
 def replace_axes(x: np.ndarray, sources: tuple[int, ...], targets: tuple[int, ...], n_domain: int) -> np.ndarray:

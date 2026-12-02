@@ -21,10 +21,12 @@ from ..frontend import graph
 from .kernels import (
     expand_to_extent as _expand_to_extent,  # noqa: F401 (re-exported: generated code calls it by this name)
 )
+from .kernels import from_signature as _from_signature  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import gradient as _gradient  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import laplacian as _laplacian  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import replace_axes as _replace_axes  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import shift as _shift  # noqa: F401 (re-exported: generated code calls it by this name)
+from .kernels import to_signature as _to_signature  # noqa: F401 (re-exported: generated code calls it by this name)
 
 
 class UnsupportedNodeArguments(Exception):
@@ -194,6 +196,7 @@ def graph_node_to_ast_stmt(
     *,
     domain_axes: Sequence[graph.Axis] = (),
     domain_extents: Sequence[int] = (),
+    signature: graph.FunctionSignature | None = None,
 ) -> ast.stmt:
     """Transform a graph.Node to a Python AST assignment statement.
 
@@ -206,12 +209,19 @@ def graph_node_to_ast_stmt(
     operand of an axis-aware operator is expanded to full extent along the
     operator's axes, as the executor does.
 
+    A ``function_call`` is rendered with the axis *signature* its function
+    is called with (default: the one checked when the node was built): its
+    arguments are laid out with ``_to_signature`` and its result with
+    ``_from_signature``, as the executor does.
+
     This function calls ast.fix_missing_locations before returning.
     """
     # 1. distinguish between user-defined functions and other nodes
     if isinstance(node, graph.function_call):
         assert value is None
-        expr = _graph_function_to_ast_expr(node)
+        expr = _graph_function_to_ast_expr(
+            node, signature if signature is not None else node.signature, domain_axes, domain_extents
+        )
     else:
         expr = _simple_graph_node_to_ast_expr(node, value, domain_axes, domain_extents)
 
@@ -226,24 +236,48 @@ def graph_node_to_ast_stmt(
     return assign
 
 
-def _graph_function_to_ast_expr(node: graph.function_call) -> ast.expr:
-    # 1. get the operation name
-    opname = node.name
+def _graph_function_to_ast_expr(
+    node: graph.function_call,
+    signature: graph.FunctionSignature | None,
+    domain_axes: Sequence[graph.Axis],
+    domain_extents: Sequence[int],
+) -> ast.expr:
+    n_domain = ast.keyword("n_domain", ast.Constant(value=len(domain_axes)))
 
-    # 2. prepare for args and kwargs
-    posargs: list[ast.expr] = []
-    kwargs: list[ast.keyword] = []
+    def positions(axes: Sequence[graph.Axis]) -> list[int]:
+        return [domain_axis_position(domain_axes, ax) for ax in axes]
 
-    # 3. fill the positional arguments
-    for argument in node.args:
-        posargs.append(ast.Name(id=_node_name(argument), ctx=ast.Load()))
+    def positions_keyword(axes: Sequence[graph.Axis]) -> ast.keyword:
+        return ast.keyword("axes", ast.Tuple(elts=[ast.Constant(value=p) for p in positions(axes)]))
 
-    # 4. fill the keyword arguments
-    for key, value in node.kwargs.items():
-        kwargs.append(ast.keyword(key, ast.Name(id=_node_name(value), ctx=ast.Load())))
+    # 1. render the arguments, laid out as the signature declares
+    arguments: list[ast.expr] = []
+    for i, argument in enumerate(node.arguments):
+        expr: ast.expr = ast.Name(id=_node_name(argument), ctx=ast.Load())
+        if signature is not None:
+            axes = signature.inputs[i]
+            if axes:
+                expr = _operand_ast_expr(argument, positions(axes), domain_extents)
+            expr = ast.Call(
+                func=ast.Name(id="_to_signature", ctx=ast.Load()),
+                args=[expr],
+                keywords=[positions_keyword(axes), n_domain],
+            )
+        arguments.append(expr)
 
-    # 5. create function call expr
-    return ast.Call(func=ast.Name(id=opname, ctx=ast.Load()), args=posargs, keywords=kwargs)
+    # 2. split them into positional and keyword arguments
+    n_args = len(node.args)
+    kwargs = [ast.keyword(key, value) for key, value in zip(node.kwargs, arguments[n_args:], strict=True)]
+
+    # 3. create the function call expr, laying out its result as the signature declares
+    call: ast.expr = ast.Call(func=ast.Name(id=node.name, ctx=ast.Load()), args=arguments[:n_args], keywords=kwargs)
+    if signature is not None:
+        call = ast.Call(
+            func=ast.Name(id="_from_signature", ctx=ast.Load()),
+            args=[call],
+            keywords=[positions_keyword(signature.output), n_domain],
+        )
+    return call
 
 
 def _simple_graph_node_to_ast_expr(
@@ -387,6 +421,7 @@ def graph_node_to_numpy_code(
     *,
     domain_axes: Sequence[graph.Axis] = (),
     domain_extents: Sequence[int] = (),
+    signature: graph.FunctionSignature | None = None,
 ) -> str:
     """Transform a node to NumPy source code.
 
@@ -395,4 +430,6 @@ def graph_node_to_numpy_code(
     evaluation's *domain_extents* for the code to expand operands as the
     executor does (see :func:`graph_node_to_ast_stmt`).
     """
-    return ast.unparse(graph_node_to_ast_stmt(node, value, domain_axes=domain_axes, domain_extents=domain_extents))
+    return ast.unparse(
+        graph_node_to_ast_stmt(node, value, domain_axes=domain_axes, domain_extents=domain_extents, signature=signature)
+    )
