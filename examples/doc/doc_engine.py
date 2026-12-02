@@ -4,7 +4,7 @@
 
 import numpy as np
 
-from civic_digital_twins.dt_model.axes import TIME_AXIS
+from civic_digital_twins.dt_model.axes import TIME_AXIS, DomainAxis
 from civic_digital_twins.dt_model.engine import compileflags
 from civic_digital_twins.dt_model.engine.frontend import graph, linearize
 from civic_digital_twins.dt_model.engine.numpybackend import executor
@@ -342,6 +342,35 @@ def _demo_udf_trace() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Axis signatures: input_axes and output_axes
+# ---------------------------------------------------------------------------
+
+
+def _demo_axis_signatures() -> None:
+    """dd-cdt-engine.md — Axis Signatures."""
+    ZONE = DomainAxis("zone")
+    inflow = graph.array_constant(np.arange(12.0).reshape(3, 4), axes=(ZONE, TIME_AXIS))
+
+    # Written for (zone, time): axis=-1 is time.
+    peak = executor.NumpyBackend.adapt(
+        lambda v: v.max(axis=-1),
+        input_axes=((ZONE, TIME_AXIS),),
+        output_axes=(ZONE,),
+    )
+    peak_by_zone = graph.function_call("peak", inflow, functor=peak)
+
+    # The evaluation lays its DOMAIN axes out as (time, zone).
+    state = executor.State(
+        {},
+        functions={"peak": peak},
+        domain_axes=(TIME_AXIS, ZONE),
+        domain_extents=(4, 3),
+    )
+    executor.evaluate_nodes(state, *linearize.forest(peak_by_zone))
+    assert state.values[peak_by_zone].tolist() == [[3.0, 7.0, 11.0]]
+
+
+# ---------------------------------------------------------------------------
 # Run all demos
 # ---------------------------------------------------------------------------
 
@@ -355,6 +384,7 @@ _demo_numpy_trace()
 _demo_compileflags()
 _demo_udf()
 _demo_udf_trace()
+_demo_axis_signatures()
 
 if __name__ == "__main__":
     print("doc_engine.py: all snippets OK")

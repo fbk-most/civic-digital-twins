@@ -6,9 +6,19 @@ import subprocess
 import textwrap
 from collections.abc import Iterable
 
+import numpy as np
 import pytest
 
-from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis, DomainAxis, Reflect, SetType, TimeType
+from civic_digital_twins.dt_model.axes import (
+    DOMAIN,
+    TIME_AXIS,
+    Axis,
+    DomainAxis,
+    Reflect,
+    SequenceType,
+    SetType,
+    TimeType,
+)
 from civic_digital_twins.dt_model.engine import compileflags
 from civic_digital_twins.dt_model.engine.frontend import graph
 
@@ -1039,7 +1049,7 @@ def test_function_call_functor_input_axes_covers_keyword_arguments():
     time_axis = Axis("time", DOMAIN)
     ts = graph.array_constant([1.0, 2.0], axes=(TIME_AXIS,), name="ts")
     scalar = graph.constant(1.0)
-    functor = _SignedFunctor(input_axes=((time_axis,), ()))
+    functor = _SignedFunctor(input_axes=((time_axis,), ()), output_axes=(time_axis,))
     graph.function_call("blend", ts, weight=scalar, functor=functor)
     with pytest.raises(ValueError, match="input_axes"):
         graph.function_call("blend", scalar, weight=ts, functor=functor)
@@ -1050,6 +1060,85 @@ def test_function_call_functor_input_axes_arity_mismatch_raises():
     ts = graph.array_constant([1.0, 2.0], axes=(TIME_AXIS,), name="ts")
     with pytest.raises(ValueError, match="input_axes"):
         graph.function_call("reduce", ts, functor=_SignedFunctor(input_axes=((), ())))
+
+
+_ZONE = Axis("zone", DOMAIN)
+_TIME = Axis("time", DOMAIN)
+
+
+def test_function_call_input_axes_are_compared_as_sets():
+    """An argument may carry its axes in any order; the declared order is the function's."""
+    v = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="v")
+    fc = graph.function_call("f", v, functor=_SignedFunctor(input_axes=((_ZONE, _TIME),), output_axes=(_ZONE,)))
+    assert fc.signature == graph.FunctionSignature(((_ZONE, _TIME),), (_ZONE,))
+    assert fc.output_axes == (_ZONE,)
+
+
+def test_function_call_signature_without_a_functor_is_none():
+    """Neither half declared: no signature."""
+    v = graph.array_constant(np.zeros(2), axes=(_TIME,), name="v")
+    fc = graph.function_call("f", v)
+    assert fc.signature is None
+    assert fc.signature_of(None, None) is None
+
+
+def test_function_call_input_axes_alone_give_the_common_output():
+    """input_axes alone, all entries equal: the result carries those axes in that order."""
+    a = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="a")
+    b = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="b")
+    fc = graph.function_call("f", a, b, functor=_SignedFunctor(input_axes=((_ZONE, _TIME), (_ZONE, _TIME))))
+    assert fc.output_axes == (_ZONE, _TIME)
+
+
+@pytest.mark.parametrize(
+    "input_axes",
+    [
+        pytest.param(((_ZONE, _TIME), (_TIME, _ZONE)), id="different-order"),
+        pytest.param(((_ZONE, _TIME), (_ZONE,)), id="different-axes"),
+    ],
+)
+def test_function_call_input_axes_alone_must_agree(input_axes):
+    """input_axes alone, with entries that differ: output_axes must be declared."""
+    a = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="a")
+    b = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="b")
+    with pytest.raises(ValueError, match=r"declares input_axes but not output_axes"):
+        graph.function_call("f", a, b, functor=_SignedFunctor(input_axes=input_axes))
+
+
+def test_function_call_output_axes_alone_with_single_axis_arguments():
+    """output_axes alone: each argument with at most one axis is taken over the axis it carries."""
+    t = graph.array_constant(np.zeros(2), axes=(_TIME,), name="t")
+    fc = graph.function_call("f", t, graph.constant(1.0), functor=_SignedFunctor(output_axes=()))
+    assert fc.signature == graph.FunctionSignature(((_TIME,), ()), ())
+
+
+def test_function_call_output_axes_alone_with_a_multi_axis_argument_raises():
+    """output_axes alone: an argument with two axes leaves the order undecided."""
+    v = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="v")
+    with pytest.raises(ValueError, match=r"argument 0 carries \(time, zone\): declare input_axes"):
+        graph.function_call("f", v, functor=_SignedFunctor(output_axes=()))
+
+
+@pytest.mark.parametrize(
+    ("declared", "match"),
+    [
+        pytest.param({"output_axes": (Axis("p", "PARAMETER"),)}, r"lists Axis\('p'.*DOMAIN axes only", id="role"),
+        pytest.param({"output_axes": (_ZONE, _ZONE)}, r"output_axes=\(zone, zone\) lists an axis more", id="dup"),
+    ],
+)
+def test_function_call_signature_axes_are_distinct_domain_axes(declared, match):
+    """A signature lists DOMAIN axes, each at most once."""
+    with pytest.raises(ValueError, match=match):
+        graph.function_call("f", functor=_SignedFunctor(input_axes=(), **declared))
+
+
+def test_function_call_signature_types_must_be_compatible():
+    """A declared axis with a type conflicting with the argument's raises."""
+    labelled = DomainAxis("zone", type=SetType(labels=("a", "b")))
+    v = graph.array_constant(np.zeros(2), axes=(labelled,), name="v")
+    declared = DomainAxis("zone", type=SequenceType())
+    with pytest.raises(ValueError, match=r"conflicting types"):
+        graph.function_call("f", v, functor=_SignedFunctor(input_axes=((declared,),), output_axes=()))
 
 
 # ---------------------------------------------------------------------------

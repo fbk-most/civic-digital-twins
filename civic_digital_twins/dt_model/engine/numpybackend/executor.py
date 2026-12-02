@@ -291,7 +291,10 @@ _UNDEFINED_ON_EMPTY = tuple(_UNDEFINED_ON_EMPTY_NAMES)
 
 
 def _print_graph_node(
-    node: graph.Node, domain_axes: tuple[Axis, ...] = (), domain_extents: tuple[int, ...] = ()
+    node: graph.Node,
+    domain_axes: tuple[Axis, ...] = (),
+    domain_extents: tuple[int, ...] = (),
+    signature: graph.FunctionSignature | None = None,
 ) -> None:
     """Print a node before evaluation."""
     # 1. print the original DAG node as a comment so we can always
@@ -301,7 +304,11 @@ def _print_graph_node(
     # 2. print the numpy equivalent for non-immediate nodes such
     # that we can round-trip the representation.
     if not isinstance(node, (graph.constant, graph.placeholder, graph.array_constant, graph.array_placeholder)):
-        print(numpy_ast.graph_node_to_numpy_code(node, domain_axes=domain_axes, domain_extents=domain_extents))
+        print(
+            numpy_ast.graph_node_to_numpy_code(
+                node, domain_axes=domain_axes, domain_extents=domain_extents, signature=signature
+            )
+        )
 
 
 def _print_evaluated_node(node: graph.Node, value: np.ndarray) -> None:
@@ -353,8 +360,8 @@ class PlaceholderValueNotProvided(Exception):
     """Raised when a required placeholder value is not provided in the state."""
 
 
-class InvalidFunctionResult(Exception):
-    """Raised when a user-defined function returns something other than a concrete value."""
+class InvalidFunctionResult(ValueError):
+    """Raised when a user-defined function returns something other than a value of the expected shape."""
 
 
 @runtime_checkable
@@ -362,12 +369,17 @@ class Functor(Protocol):
     """A user-defined callable integrated into the DAG.
 
     ``output_axes``/``input_axes`` are an optional declared axis signature,
-    set via :meth:`NumpyBackend.adapt`. Passing the functor to
-    :class:`~..frontend.graph.function_call` as ``functor=`` makes
-    ``output_axes`` replace that node's conservative axis-union inference, and
-    verifies ``input_axes`` against the actual call arguments at graph-build
-    time. Both are ``None`` for an unsigned functor — the common case, which
-    keeps the conservative-union behaviour.
+    set via :meth:`NumpyBackend.adapt`: the DOMAIN axes of the result and of
+    each argument (positional arguments first, then keyword ones), in the
+    order the function addresses them. With a signature, each argument
+    reaches the function as its leading (parameter, ensemble) dimensions
+    followed by its declared axes in the declared order, at full length;
+    the function returns the leading dimensions followed by ``output_axes``
+    in the declared order. Passing the functor to
+    :class:`~..frontend.graph.function_call` as ``functor=`` also checks the
+    signature against the arguments when the graph is built. Both are
+    ``None`` for an unsigned functor, which receives its arguments in the
+    evaluation's layout.
     """
 
     output_axes: tuple[Axis, ...] | None
@@ -426,8 +438,12 @@ class NumpyBackend:
         Returns a :class:`Functor` wrapping *fn*.
 
         *output_axes*/*input_axes* declare an optional axis signature (see
-        :class:`Functor`); pass the returned functor to
-        ``graph.function_call(..., functor=...)`` to make use of it.
+        :class:`Functor`): *fn* then receives each argument with its declared
+        axes last, in the declared order, and returns its *output_axes* last,
+        in the declared order. Address them from the end (``axis=-1``,
+        ``v[..., 0]``): parameter and ensemble dimensions come first. Pass the
+        returned functor to ``graph.function_call(..., functor=...)`` as well
+        to check the signature when the graph is built.
         """
         return _NumpyFunctor(fn, output_axes=output_axes, input_axes=input_axes)
 
@@ -591,7 +607,10 @@ def evaluate_single_node(state: State, node: graph.Node) -> np.ndarray:
     flags = node.flags | state.flags
     tracing = flags & compileflags.TRACE
     if tracing:
-        _print_graph_node(node, state.domain_axes, state.domain_extents)
+        signature = None
+        if isinstance(node, graph.function_call):
+            signature = _function_signature(node, _function_of(state, node), state.domain_axes)
+        _print_graph_node(node, state.domain_axes, state.domain_extents, signature)
 
     # 3. evaluate the node
     result = _evaluate(state, node)
@@ -884,21 +903,79 @@ def _eval_broadcast_to(state: State, node: graph.Node) -> np.ndarray:
     return state.get_node_value(node.node)
 
 
-def _eval_function(state: State, node: graph.Node) -> np.ndarray:
-    node = cast(graph.function_call, node)
-    args: list[np.ndarray] = []
-    kwargs: dict[str, np.ndarray] = {}
-    for arg in node.args:
-        args.append(state.get_node_value(arg))
-    for key, value in node.kwargs.items():
-        kwargs[key] = state.get_node_value(value)
-    # Node-identity dispatch (explicit @functions binding) takes priority over name-based dispatch.
+def _function_of(state: State, node: graph.function_call) -> Functor:
+    """Return the functor bound to *node*: by node identity (``@functions``) first, then by name."""
     function = state.node_functions.get(node)
     if function is None:
         function = state.functions.get(node.name)
     if function is None:
         raise FunctionNotFound(f"executor: cannot find functor for: {node.name}")
-    result = function(*args, **kwargs)
+    return function
+
+
+def _function_signature(
+    node: graph.function_call, function: Functor, domain_axes: tuple[Axis, ...]
+) -> graph.FunctionSignature | None:
+    """Return the axis signature *function* is called with at *node*, or ``None`` if neither declares one.
+
+    The signature checked when *node* was built and the one *function*
+    declares must agree when both exist. A signature declared only by
+    *function* must not add axes to the ones *node* carries: the graph
+    downstream of *node* was built for those. Every axis of the signature
+    must be one of *domain_axes*.
+    """
+    try:
+        declared = node.signature_of(getattr(function, "input_axes", None), getattr(function, "output_axes", None))
+    except ValueError as exc:
+        raise ValueError(f"executor: {exc}") from None
+    signature = node.signature
+    if signature is None:
+        if declared is not None:
+            extra = [ax for ax in declared.output if ax not in node.output_axes]
+            if extra:
+                raise ValueError(
+                    f"executor: function {node.name!r} declares output_axes={_names(declared.output)}, but the "
+                    f"graph was built for {_names(node.output_axes)}: pass the functor as functor= when "
+                    f"building the call"
+                )
+        signature = declared
+    elif declared is not None and declared != signature:
+        raise ValueError(
+            f"executor: function {node.name!r} declares the signature {_signature_text(declared)}, but the "
+            f"graph was built for {_signature_text(signature)}"
+        )
+    if signature is not None:
+        unknown = [ax for axes in (*signature.inputs, signature.output) for ax in axes if ax not in domain_axes]
+        if unknown:
+            raise UnsupportedOperation(
+                f"executor: function {node.name!r} declares the axis {unknown[0].name!r}, which is not among "
+                f"this evaluation's DOMAIN axes {[ax.name for ax in domain_axes]}"
+            )
+    return signature
+
+
+def _names(axes: Sequence[Axis]) -> str:
+    return "(" + ", ".join(ax.name for ax in axes) + ("," if len(axes) == 1 else "") + ")"
+
+
+def _signature_text(signature: graph.FunctionSignature) -> str:
+    inputs = ", ".join(_names(axes) for axes in signature.inputs)
+    return f"input_axes=({inputs}{',' if len(signature.inputs) == 1 else ''}), output_axes={_names(signature.output)}"
+
+
+def _eval_function(state: State, node: graph.Node) -> np.ndarray:
+    node = cast(graph.function_call, node)
+    function = _function_of(state, node)
+    signature = _function_signature(node, function, state.domain_axes)
+    values = [state.get_node_value(arg) for arg in node.arguments]
+    operands = values
+    if signature is not None:
+        operands = [
+            _to_signature(state, node, position, value, axes)
+            for position, (value, axes) in enumerate(zip(values, signature.inputs, strict=True))
+        ]
+    n_args = len(node.args)
+    result = function(*operands[:n_args], **dict(zip(node.kwargs, operands[n_args:], strict=True)))
     if isinstance(result, graph.Node):
         raise InvalidFunctionResult(
             f"executor: function '{node.name}' returned a graph.Node ({result!r}) instead of "
@@ -911,7 +988,92 @@ def _eval_function(state: State, node: graph.Node) -> np.ndarray:
             f"executor: function '{node.name}' returned {type(result).__name__}, expected a "
             "numpy array/scalar, int, float, or bool."
         )
+    returned = np.shape(result)
+    if signature is not None:
+        result = _from_signature(state, node, result, signature.output)
+    _check_function_result(state, node, values, result, returned)
     return result
+
+
+def _to_signature(
+    state: State, node: graph.function_call, position: int, value: np.ndarray, axes: tuple[Axis, ...]
+) -> np.ndarray:
+    """Lay out argument *position* of *node* as its signature declares (see :func:`kernels.to_signature`)."""
+    positions = tuple(domain_axis_position(state.domain_axes, ax) for ax in axes)
+    if positions:
+        value = _expand_to_extent(state, value, positions)
+    try:
+        return kernels.to_signature(value, positions, len(state.domain_axes))
+    except ValueError as exc:
+        raise ValueError(
+            f"executor: argument {position} of function {node.name!r}, declared over {_names(axes)}: {exc}"
+        ) from None
+
+
+def _from_signature(state: State, node: graph.function_call, result: object, axes: tuple[Axis, ...]) -> np.ndarray:
+    """Lay out the result of *node* on the DOMAIN block (see :func:`kernels.from_signature`)."""
+    arr = np.asarray(result)
+    shape = arr.shape[arr.ndim - len(axes) :] if arr.ndim >= len(axes) else ()
+    extents = dict(zip(state.domain_axes, state.domain_extents, strict=False))
+    for ax, size in zip(axes, shape, strict=False):
+        extent = extents.get(ax)
+        if size != 1 and extent is not None and size != extent:
+            raise InvalidFunctionResult(
+                f"executor: function {node.name!r} returned shape {arr.shape} for output_axes="
+                f"{_names(axes)}: it has {size} along {ax.name!r}, whose length is {extent}"
+            )
+    positions = tuple(domain_axis_position(state.domain_axes, ax) for ax in axes)
+    try:
+        return kernels.from_signature(arr, positions, len(state.domain_axes))
+    except ValueError as exc:
+        raise InvalidFunctionResult(
+            f"executor: function {node.name!r}, declared output_axes={_names(axes)}: {exc}"
+        ) from None
+
+
+def _check_function_result(
+    state: State, node: graph.function_call, values: list[np.ndarray], result: object, returned: tuple[int, ...]
+) -> None:
+    """Check that *result* fits the evaluation's layout, when the evaluation resolved its DOMAIN extents.
+
+    *result* is laid out on the DOMAIN block; *returned* is the shape the
+    function returned, for the error messages.
+
+    Its leading dimensions (parameters, ensemble) must be those of the
+    arguments, or size 1 along them; along each DOMAIN axis it must have
+    the axis's length, or size 1, and size 1 along an axis *node* does not
+    carry.
+    """
+    if not state.domain_extents:
+        return
+    n_domain = len(state.domain_axes)
+    arr = np.asarray(result)
+    leads = [np.shape(v)[: np.ndim(v) - n_domain] for v in values if np.ndim(v) > n_domain]
+    expected = np.broadcast_shapes(*leads) if leads else ()
+    lead = arr.shape[: arr.ndim - n_domain] if arr.ndim > n_domain else ()
+    try:
+        fits = len(lead) <= len(expected) and np.broadcast_shapes(lead, expected) == expected
+    except ValueError:
+        fits = False
+    if not fits:
+        raise InvalidFunctionResult(
+            f"executor: function {node.name!r} returned shape {returned}, which has the dimensions {lead} before "
+            f"the DOMAIN axes {[ax.name for ax in state.domain_axes]}; its arguments have {expected}"
+        )
+    block = arr.shape[max(arr.ndim - n_domain, 0) :]
+    block = (1,) * (n_domain - len(block)) + block
+    for ax, size, extent in zip(state.domain_axes, block, state.domain_extents, strict=True):
+        if size == 1 or (size == extent and ax in node.output_axes):
+            continue
+        reason = (
+            f"the call does not carry {ax.name!r}"
+            if ax not in node.output_axes
+            else f"the length of {ax.name!r} is {extent}"
+        )
+        raise InvalidFunctionResult(
+            f"executor: function {node.name!r} returned shape {returned}, with {size} along "
+            f"{ax.name!r} (DOMAIN axes {[a.name for a in state.domain_axes]}), but {reason}"
+        )
 
 
 def _eval_variant_selector_noop(_state: State, _node: graph.Node) -> np.ndarray:

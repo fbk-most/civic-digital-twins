@@ -114,13 +114,23 @@ def test_operand_with_fewer_dimensions_is_matched_to_the_trailing_axes():
 
 
 def test_function_output_over_the_last_axis_reduces_along_it():
-    """A registered function returning an array over the last DOMAIN axis only can be reduced along it."""
-    call = graph.function_call("f")
-    functor = executor.NumpyBackend.adapt(lambda: np.array([1.0, 2.0, 3.0]))
+    """An unsigned function returning an array over the last DOMAIN axis only can be reduced along it."""
+    values = graph.array_constant(np.array([1.0, 2.0, 3.0]), axes=(Y,))
+    call = graph.function_call("f", values)
+    functor = executor.NumpyBackend.adapt(lambda v: v.ravel())
     total = graph.project_using_sum(call, Y)
     state = executor.State({}, functions={"f": functor}, domain_axes=(X, Y), domain_extents=EXTENTS)
     executor.evaluate_nodes(state, *linearize.forest(total))
     np.testing.assert_array_equal(state.values[total], [[6.0]])
+
+
+def test_unsigned_function_output_along_an_axis_the_call_does_not_carry_raises():
+    """An unsigned function's result may vary only along the axes the call carries."""
+    call = graph.function_call("f")
+    functor = executor.NumpyBackend.adapt(lambda: np.array([1.0, 2.0, 3.0]))
+    state = executor.State({}, functions={"f": functor}, domain_axes=(X, Y), domain_extents=EXTENTS)
+    with pytest.raises(executor.InvalidFunctionResult, match=r"with 3 along 'y' .* the call does not carry 'y'"):
+        executor.evaluate_nodes(state, call)
 
 
 @pytest.mark.parametrize("build", OPERATORS)
