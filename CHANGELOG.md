@@ -79,7 +79,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   contract check verifies by axes, as for `TimeseriesIndex`.
 - `Annotated[Index, Axes(...)]` declares a field's axes inline, checked like
   a shape-class field, also as the element type of a `list[...]` or
-  `dict[str, ...]` field. `Axes` is exported from `civic_digital_twins.dt_model`.
+  `dict[str, ...]` field. `Annotated[ConstIndex, Axes(...)]` and
+  `Annotated[DistributionIndex, Axes(...)]` also fix the kind of index.
+  `Axes` is exported from `civic_digital_twins.dt_model`.
 
 **Other additions**
 

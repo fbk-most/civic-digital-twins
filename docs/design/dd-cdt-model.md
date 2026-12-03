@@ -370,13 +370,19 @@ than `FIXED_AXES` is rejected (§ [Same-name axes](#same-name-axes)).
 **Inline shapes.** A shape used by one field does not need a class of its
 own. `Annotated[Index, Axes(...)]` declares the axes on the field, checked
 the same structural way; Pyright sees the field as an `Index`, so a value of
-any index class is accepted, as by the run-time check. It also applies to
-the elements of a `list[...]` or `dict[str, ...]` field.
+any index class is accepted, as by the run-time check. A narrower base type
+also fixes the kind of index: `Annotated[ConstIndex, Axes(...)]` accepts
+constants only, `Annotated[DistributionIndex, Axes(...)]` distributions only.
+The marker checks the field; each value still passes its own `axes=` (and
+`shape=`, for a distribution). It also applies to the elements of a
+`list[...]` or `dict[str, ...]` field.
 
 ```python
 from typing import Annotated
 
-from civic_digital_twins.dt_model import Axes, inputs
+from scipy import stats
+
+from civic_digital_twins.dt_model import Axes, DistributionIndex, inputs
 from civic_digital_twins.dt_model.axes import SetType
 
 tree = DomainAxis("tree")
@@ -385,8 +391,12 @@ species = DomainAxis("species", type=SetType(labels=("oak", "pine")))
 @inputs
 class ForestInputs:
     composition: Annotated[Index, Axes(tree, species)]
+    growth: Annotated[DistributionIndex, Axes(tree)]
 
-forest = ForestInputs(composition=Index("composition", np.zeros((4, 2)), axes=(tree, species)))
+forest = ForestInputs(
+    composition=Index("composition", np.zeros((4, 2)), axes=(tree, species)),
+    growth=DistributionIndex("growth", stats.uniform, {"loc": 0.0, "scale": 0.1}, axes=(tree,), shape=(4,)),
+)
 ```
 
 `named_shape(prefix, axes)`, which builds the three classes of a shape at

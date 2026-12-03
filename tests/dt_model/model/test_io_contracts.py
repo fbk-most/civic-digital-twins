@@ -11,7 +11,7 @@ import pytest
 
 from civic_digital_twins.dt_model import config, define, expose, inputs, outputs
 from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis, DomainAxis, SequenceType, SetType, TimeType
-from civic_digital_twins.dt_model.model.index import Axes, Index, TimeseriesIndex
+from civic_digital_twins.dt_model.model.index import Axes, ConstIndex, DistributionIndex, Index, TimeseriesIndex
 from civic_digital_twins.dt_model.model.model import Model
 
 # ---------------------------------------------------------------------------
@@ -1188,6 +1188,22 @@ def test_annotated_axes_field_requires_the_declared_types():
     unlabelled = Index("species", np.zeros(2), axes=(DomainAxis("species"),))
     with pytest.raises(ValueError, match=r"requires axis 'species' typed SetType\(labels=\('oak', 'pine'\)\)"):
         Inputs(species=unlabelled)
+
+
+def test_annotated_axes_on_const_and_distribution_fields():
+    """Axes(...) annotates a ConstIndex or DistributionIndex field the same way; the base type fixes the kind."""
+    from scipy import stats
+
+    @inputs
+    class Inputs:
+        counts: Annotated[ConstIndex, Axes(_TREE, _SPECIES)]
+        growth: Annotated[DistributionIndex, Axes(_TREE)]
+
+    counts = ConstIndex("counts", np.zeros((4, 2)), axes=(_TREE, _SPECIES))
+    growth = DistributionIndex("growth", stats.uniform, {"loc": 0.0, "scale": 0.1}, axes=(_TREE,), shape=(4,))
+    assert Inputs(counts=counts, growth=growth).growth is growth
+    with pytest.raises(ValueError, match=r"Inputs.growth: declared axes .* do not match"):
+        Inputs(counts=counts, growth=DistributionIndex("g", stats.uniform, {"loc": 0.0, "scale": 0.1}))
 
 
 def test_annotated_axes_applies_to_list_and_dict_elements():

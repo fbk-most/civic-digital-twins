@@ -189,12 +189,13 @@ def _demo_shape_classes() -> None:
 
 
 def _demo_inline_shapes() -> None:
-    """Block: Annotated[Index, Axes(...)] field."""
+    """Block: Annotated[Index, Axes(...)] and Annotated[DistributionIndex, Axes(...)] fields."""
     from typing import Annotated
 
     import numpy as np
+    from scipy import stats
 
-    from civic_digital_twins.dt_model import Axes, Index, inputs
+    from civic_digital_twins.dt_model import Axes, DistributionIndex, Index, inputs
     from civic_digital_twins.dt_model.axes import DomainAxis, SetType
 
     tree = DomainAxis("tree")
@@ -203,10 +204,15 @@ def _demo_inline_shapes() -> None:
     @inputs
     class ForestInputs:
         composition: Annotated[Index, Axes(tree, species)]
+        growth: Annotated[DistributionIndex, Axes(tree)]
 
-    forest = ForestInputs(composition=Index("composition", np.zeros((4, 2)), axes=(tree, species)))
+    forest = ForestInputs(
+        composition=Index("composition", np.zeros((4, 2)), axes=(tree, species)),
+        growth=DistributionIndex("growth", stats.uniform, {"loc": 0.0, "scale": 0.1}, axes=(tree,), shape=(4,)),
+    )
 
     assert forest.composition.output_axes == (tree, species)
+    assert forest.growth.output_axes == (tree,)
 
 
 # ---------------------------------------------------------------------------
