@@ -310,60 +310,51 @@ flow = TimeseriesIndex("flow", np.array([10.0, 20.0, 30.0]))
 demand_ts = TimeseriesIndex("demand_ts")
 ```
 
-### Defining your own named shape
+### Shape classes
 
 `TimeseriesIndex` is not special-cased by the engine or the model layer — it
-is the first instance of a general, user-extensible pattern for giving a
-recurring shape a name. Fixing `axes=` via a class-level `FIXED_AXES`
-constant, rather than repeating the tuple at every call site, buys two
-things: less boilerplate, and (see below) a runtime-checked `Inputs`/
-`Outputs`/`Expose` field annotation.
+is the first instance of a general pattern for giving a recurring shape a
+name. A subclass of `Index` fixes its axes with the `axes=` class keyword.
+This buys two things: no `axes=` at every call site, and (see below) a
+checked `Inputs`/`Outputs`/`Expose` field annotation, which Pyright also
+understands.
 
 ```python
-from typing import ClassVar
+from scipy import stats
 
-from civic_digital_twins.dt_model import ConstIndex, Index
-from civic_digital_twins.dt_model.axes import Axis, DomainAxis, SpaceType
+from civic_digital_twins.dt_model import ConstIndex, DistributionIndex, Index
+from civic_digital_twins.dt_model.axes import DomainAxis, SpaceType
 
 x = DomainAxis("x", type=SpaceType(spacing=1.0))
 y = DomainAxis("y", type=SpaceType(spacing=1.0))
 
-class GridIndex(Index):
-    FIXED_AXES: ClassVar[tuple[Axis, ...]] = (x, y)
+class GridIndex(Index, axes=(x, y)): ...
+class ConstGridIndex(ConstIndex, GridIndex): ...
+class DistributionGridIndex(DistributionIndex, GridIndex): ...
 
-    def __init__(self, name, value=None):
-        super().__init__(name, value, axes=self.FIXED_AXES)
-
-# A Const variant follows ConstTimeseriesIndex's own pattern: multiple
-# inheritance, ConstIndex first so it wins construction, GridIndex second
-# purely as a shape declaration.
-class ConstGridIndex(ConstIndex, GridIndex):
-    def __init__(self, name, value):
-        super().__init__(name, value, axes=self.FIXED_AXES)
+grid = GridIndex("grid", np.ones((2, 2)))
+const_grid = ConstGridIndex("const_grid", np.zeros((2, 2)))
+noise = DistributionGridIndex("noise", stats.norm, {"loc": 0.0, "scale": 1.0}, shape=(2, 2))
 ```
 
-`named_shape(prefix, axes)` automates exactly this recipe, for all three
-concrete index kinds at once — plain `Index`, `ConstIndex`, and
-`DistributionIndex`:
+Each variant lists the kind of index first and the shape class second. The
+kind decides the behaviour (a placeholder, a constant baked into the graph,
+a sampled distribution); the shape class adds the axes, and makes every
+variant a `GridIndex`.
 
-```python
-from civic_digital_twins.dt_model import named_shape
-
-GridIndex, ConstGridIndex, DistributionGridIndex = named_shape("Grid", (x, y))
-```
-
-`DistributionGridIndex` still needs `shape=` per instance
-(`DistributionGridIndex("m", stats.randint, {"low": 1, "high": 4}, shape=(2, 2))`)
-— `named_shape` fixes the axes, not the size, same as `GridIndex` above
-doesn't fix how long an injected array is.
+An instance takes the class's axes when `axes=` is not passed. An explicit
+`axes=` must list the same axes, in any order: the order the dimensions of
+the array follow. `DistributionGridIndex` still needs `shape=` per
+instance: the class fixes the axes, not the sizes, just as `GridIndex` does
+not fix how long an injected array is. A subclass of a shape class keeps its
+axes; declaring others raises `TypeError`.
 
 **Contract-boundary verification.** An `Inputs`/`Outputs`/`Expose` field
-annotated with a class carrying `FIXED_AXES` — `GridIndex` above,
-`TimeseriesIndex`, or `list[...]`/`dict[str, ...]` of either — has the
-*actual* value's `output_axes` checked against it at construction time,
-raising `ValueError` on a mismatch. A plain `Index`/`ConstIndex`/
-`GenericIndex` annotation (no `FIXED_AXES`) is unchecked, exactly as before
-this existed.
+annotated with a shape class — `GridIndex` above, `TimeseriesIndex`, or
+`list[...]`/`dict[str, ...]` of either — has the *actual* value's
+`output_axes` checked against it at construction time, raising `ValueError`
+on a mismatch. A plain `Index`/`ConstIndex`/`GenericIndex` annotation is
+unchecked.
 
 The check is **structural, never nominal**: it compares axis sets, and never
 asks `isinstance`. A value built by an unrelated class — even one sharing no
@@ -376,11 +367,31 @@ the same way a plain `Axis("x", DOMAIN)` compares equal to a
 take part through refinement: a value whose axis is less specifically typed
 than `FIXED_AXES` is rejected (§ [Same-name axes](#same-name-axes)).
 
-**Extension point, not yet implemented**: a shape used in exactly one model
-does not necessarily deserve its own named class. An `Annotated[Index,
-Axes(...)]`-style inline declaration — verified the same structural way,
-without minting a type — is a natural addition if that need materializes; it
-has not been built because no concrete case has needed it yet.
+**Inline shapes.** A shape used by one field does not need a class of its
+own. `Annotated[Index, Axes(...)]` declares the axes on the field, checked
+the same structural way; Pyright sees the field as an `Index`, so a value of
+any index class is accepted, as by the run-time check. It also applies to
+the elements of a `list[...]` or `dict[str, ...]` field.
+
+```python
+from typing import Annotated
+
+from civic_digital_twins.dt_model import Axes, inputs
+from civic_digital_twins.dt_model.axes import SetType
+
+tree = DomainAxis("tree")
+species = DomainAxis("species", type=SetType(labels=("oak", "pine")))
+
+@inputs
+class ForestInputs:
+    composition: Annotated[Index, Axes(tree, species)]
+
+forest = ForestInputs(composition=Index("composition", np.zeros((4, 2)), axes=(tree, species)))
+```
+
+`named_shape(prefix, axes)`, which builds the three classes of a shape at
+run time, is deprecated: Pyright cannot check its classes. Declare the
+classes as above.
 
 ## Axes
 

@@ -7,6 +7,7 @@ be a constant, a distribution, or a symbolic expression.
 """
 # SPDX-License-Identifier: Apache-2.0
 
+import types
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -226,6 +227,43 @@ Covers all kinds of domain-level assignment:
   renormalises the original probabilities over the listed subset at
   :class:`~simulation.scenario.Scenario` construction time.
 """
+
+
+def _axes_repr(axes: Sequence[Axis]) -> str:
+    """Format *axes* by name as a tuple, e.g. ``(zone, hour)``, for error messages."""
+    return "(" + ", ".join(ax.name for ax in axes) + ("," if len(axes) == 1 else "") + ")"
+
+
+class Axes:
+    """Declare the axes of a model field inline: ``Annotated[Index, Axes(ZONE, TIME_AXIS)]``.
+
+    For a shape used by one field, where a shape class (see *Shape classes*
+    on :class:`Index`) is not worth declaring. The field is checked like one
+    annotated with a shape class: the value's axes must be these axes, in any
+    order, each typed at least as specifically. Pyright sees the field as
+    the annotated type (e.g. :class:`Index`), so any index with these axes is
+    accepted, whatever its class. Also applies inside ``list[...]`` and
+    ``dict[str, ...]``.
+    """
+
+    __slots__ = ("axes",)
+
+    def __init__(self, *axes: Axis) -> None:
+        if len(set(axes)) != len(axes):
+            raise ValueError(f"Axes{_axes_repr(axes)} lists an axis more than once.")
+        self.axes: tuple[Axis, ...] = axes
+
+    def __eq__(self, other: object) -> bool:
+        """Return True for an ``Axes`` declaring the same axes in the same order."""
+        return isinstance(other, Axes) and self.axes == other.axes
+
+    def __hash__(self) -> int:
+        """Hash by the declared axes."""
+        return hash(self.axes)
+
+    def __repr__(self) -> str:
+        """Return ``Axes(<axis>, ...)``."""
+        return f"Axes({', '.join(repr(ax) for ax in self.axes)})"
 
 
 class GenericIndex(ABC):
@@ -793,7 +831,73 @@ class Index(GenericIndex):
     whose union may over-estimate — raises :class:`AxesInferenceWarning`.
 
     For distribution-backed indexes use :class:`DistributionIndex`.
+
+    **Shape classes.** A subclass may fix its axes with a class keyword::
+
+        class ZoneTimeIndex(Index, axes=(ZONE, TIME_AXIS)): ...
+        class ConstZoneTimeIndex(ConstIndex, ZoneTimeIndex): ...
+        class DistributionZoneTimeIndex(DistributionIndex, ZoneTimeIndex): ...
+
+    Its instances take ``axes=`` from :attr:`FIXED_AXES` when it is not
+    passed, and a model field annotated with the class checks the value's
+    axes (see :attr:`FIXED_AXES`).
     """
+
+    FIXED_AXES: ClassVar[tuple[Axis, ...]]
+    """The axes a shape class fixes, set by its ``axes=`` class keyword; absent if it fixes none.
+
+    An instance built without ``axes=`` takes these axes; one built with
+    ``axes=`` must list the same axes, in any order (the order an array's
+    dimensions follow). A subclass of a shape class inherits its axes, and
+    may not declare others.
+
+    Read by ``model.contracts``: an ``Inputs``/``Outputs``/``Expose`` field
+    annotated with a class carrying ``FIXED_AXES`` is verified at
+    construction time against the actual value's
+    :attr:`~GenericIndex.output_axes`, structurally, by comparing axis sets,
+    never by ``isinstance``. The value's axes must also carry the declared
+    domain types (or more specific ones).
+    """
+
+    def __init_subclass__(cls, *, axes: tuple[Axis, ...] | None = None, **kwargs: Any) -> None:
+        """Fix the subclass's axes to *axes* (see :attr:`FIXED_AXES`).
+
+        Raises
+        ------
+        TypeError
+            If *axes* lists an axis more than once, or the subclass inherits
+            different axes from its bases.
+        """
+        super().__init_subclass__(**kwargs)
+        inherited = {
+            frozenset(fixed): fixed
+            for base in cls.__bases__
+            if (fixed := getattr(base, "FIXED_AXES", None)) is not None
+        }
+        if axes is not None:
+            axes = tuple(axes)
+            if len(set(axes)) != len(axes):
+                raise TypeError(f"{cls.__name__}: axes={_axes_repr(axes)} lists an axis more than once.")
+            inherited.setdefault(frozenset(axes), axes)
+            cls.FIXED_AXES = axes
+        if len(inherited) > 1:
+            listed = " and ".join(_axes_repr(fixed) for fixed in inherited.values())
+            raise TypeError(f"{cls.__name__}: a shape class has one set of axes, but it is given {listed}.")
+
+    @classmethod
+    def _resolve_axes(cls, name: str, axes: tuple[Axis, ...] | None) -> tuple[Axis, ...] | None:
+        """Return *axes*, or :attr:`FIXED_AXES` when *axes* is ``None``; check that they agree."""
+        fixed: tuple[Axis, ...] | None = getattr(cls, "FIXED_AXES", None)
+        if fixed is None:
+            return axes
+        if axes is None:
+            return fixed
+        if set(axes) != set(fixed):
+            raise ValueError(
+                f"{cls.__name__} {name!r}: axes={_axes_repr(axes)}, but {cls.__name__} fixes the axes "
+                f"{_axes_repr(fixed)}. Omit axes=, or list the same axes."
+            )
+        return axes
 
     # Instance state, declared once here rather than in whichever __init__
     # branch happens to run first.  Subclasses that deliberately bypass
@@ -812,6 +916,7 @@ class Index(GenericIndex):
         *,
         axes: tuple[Axis, ...] | None = None,
     ) -> None:
+        axes = self._resolve_axes(name, axes)
         self._name = name
         self._axes = axes
 
@@ -951,6 +1056,7 @@ class ConstIndex(Index):
         axes: tuple[Axis, ...] | None = None,
     ) -> None:
         # Bypass Index.__init__: it would create a placeholder node first.
+        axes = self._resolve_axes(name, axes)
         self._name = name
         self._axes = axes
         arr = _check_concrete_value(f"{type(self).__name__} {name!r}", value, axes)
@@ -979,13 +1085,12 @@ class ConstIndex(Index):
         return f"const_idx({self._value!r})"
 
 
-class TimeseriesIndex(Index):
+class TimeseriesIndex(Index, axes=(TIME_AXIS,)):
     """Time-indexed quantity.
 
-    Specialization of :class:`Index` fixing ``axes=(TIME_AXIS,)``: a thin
-    backward-compatible convenience over the generic domain-carrying index,
-    not a new concept, and the model for any named-shape convenience — see
-    :attr:`FIXED_AXES` for how to define your own.  Immutable after
+    Shape class of :class:`Index` fixing ``axes=(TIME_AXIS,)`` (see
+    *Shape classes* on :class:`Index`): a thin convenience over the generic
+    domain-carrying index, not a new concept.  Immutable after
     construction.
 
     Three modes mirror :class:`Index`:
@@ -1006,21 +1111,6 @@ class TimeseriesIndex(Index):
       carrying a different shape — :class:`Index` — is deliberately *not*
       accepted; mixing shapes this way is almost always a mistake, not a
       formula reuse.
-    """
-
-    FIXED_AXES: ClassVar[tuple[Axis, ...]] = (TIME_AXIS,)
-    """The axes this class fixes.
-
-    Read by ``model.contracts``: an ``Inputs``/``Outputs``/``Expose`` field
-    annotated with a class carrying ``FIXED_AXES`` is verified at
-    construction time against the actual value's
-    :attr:`~GenericIndex.output_axes` — structurally, by comparing axis sets,
-    never by ``isinstance``. The value's axes must also carry the declared
-    domain types (or more specific ones).  This is the general recipe for a named shape:
-    subclass :class:`Index`, set ``FIXED_AXES``, and pass it to ``axes=`` in
-    your own ``__init__`` (mirror :class:`ConstIndex` too, via multiple
-    inheritance, for a constant-valued variant — see
-    :class:`ConstTimeseriesIndex`).
     """
 
     def __init__(
@@ -1083,35 +1173,29 @@ class ConstTimeseriesIndex(ConstIndex, TimeseriesIndex):
 
 
 def named_shape(prefix: str, axes: tuple[Axis, ...]) -> tuple[type, type, type]:
-    """Build the (Index, ConstIndex, DistributionIndex) trio for a named domain shape.
+    """Build the (Index, ConstIndex, DistributionIndex) shape classes for *axes*.
 
-    Generalizes the hand-written ``TimeseriesIndex``/``ConstTimeseriesIndex``
-    recipe (subclass, set ``FIXED_AXES``, thread ``axes=`` through
-    ``__init__``) documented on :attr:`TimeseriesIndex.FIXED_AXES`. Returns
-    ``({prefix}Index, Const{prefix}Index, Distribution{prefix}Index)``.
+    Deprecated: declare the shape classes directly (see *Shape classes* on
+    :class:`Index`), which Pyright can check::
 
-    The ``Distribution{prefix}Index`` member forwards ``axes=`` via the same
-    recipe, but ``shape=`` is not supplied by the factory — there is nothing
-    to default it to, since it is genuinely per-instance (the same way
-    :class:`TimeseriesIndex` does not fix its array length). Callers of a
-    generated ``Distribution{prefix}Index`` must still pass ``shape=``
-    explicitly::
+        class GridIndex(Index, axes=(x, y)): ...
+        class ConstGridIndex(ConstIndex, GridIndex): ...
+        class DistributionGridIndex(DistributionIndex, GridIndex): ...
 
-        RowIndex, ConstRowIndex, DistributionRowIndex = named_shape("Row", (row_axis,))
-        m = DistributionRowIndex("m", stats.randint, {"low": 1, "high": 4}, shape=(3,))
+    Returns ``({prefix}Index, Const{prefix}Index, Distribution{prefix}Index)``,
+    built that way. Emits :class:`DeprecationWarning`.
     """
-
-    def make(cls_name: str, *bases: type) -> type:
-        def __init__(self: Any, *args: Any, **kwargs: Any) -> None:
-            kwargs.setdefault("axes", type(self).FIXED_AXES)
-            super(new_cls, self).__init__(*args, **kwargs)
-
-        new_cls = type(cls_name, bases, {"FIXED_AXES": axes, "__init__": __init__})
-        return new_cls
-
-    plain = make(f"{prefix}Index", Index)
-    const = make(f"Const{prefix}Index", ConstIndex, plain)
-    dist = make(f"Distribution{prefix}Index", DistributionIndex)
+    warnings.warn(
+        "named_shape() is deprecated and will be removed in a future milestone. "
+        f"Declare the shape classes directly: class {prefix}Index(Index, axes=...): ..., "
+        f"class Const{prefix}Index(ConstIndex, {prefix}Index): ..., "
+        f"class Distribution{prefix}Index(DistributionIndex, {prefix}Index): ...",
+        DeprecationWarning,
+        stacklevel=2,
+    )
+    plain = types.new_class(f"{prefix}Index", (Index,), {"axes": axes})
+    const = types.new_class(f"Const{prefix}Index", (ConstIndex, plain))
+    dist = types.new_class(f"Distribution{prefix}Index", (DistributionIndex, plain))
     return plain, const, dist
 
 
@@ -1134,11 +1218,34 @@ class DistributionIndex(Index):
     params:
         Keyword arguments forwarded verbatim to *distribution*.  scipy
         validates the parameter values at construction time.
+    axes:
+        Keyword-only. The axes of an array-valued index, one per dimension:
+        each sample is an array of shape *shape*, the values of one draw
+        laid out along *axes*. Given together with *shape*; a shape class
+        (see *Shape classes* on :class:`Index`) supplies it.
+    shape:
+        Keyword-only. The size along each of *axes*, in order: 1, or the
+        axis's declared length if it declares one. Given together with
+        *axes*, also for a shape class.
+
+    Raises
+    ------
+    ValueError
+        If only one of *axes* and *shape* is given, or *shape* does not fit
+        *axes*.
 
     Examples
     --------
     >>> from scipy import stats
     >>> idx = DistributionIndex("parking capacity", stats.uniform, {"loc": 350.0, "scale": 100.0})
+
+    An array-valued index over two axes, sampled element-wise:
+
+    >>> from civic_digital_twins.dt_model.axes import DomainAxis
+    >>> zone, hour = DomainAxis("zone"), DomainAxis("hour")
+    >>> demand = DistributionIndex("demand", stats.poisson, {"mu": 20.0}, axes=(zone, hour), shape=(3, 24))
+    >>> demand.sample(size=5).shape
+    (5, 3, 24)
     """
 
     def __init__(
@@ -1150,7 +1257,13 @@ class DistributionIndex(Index):
         axes: tuple[Axis, ...] | None = None,
         shape: tuple[int, ...] | None = None,
     ) -> None:
+        axes = self._resolve_axes(name, axes)
         if (axes is None) != (shape is None):
+            fixed = getattr(self, "FIXED_AXES", None)
+            if fixed is not None:
+                raise ValueError(
+                    f"{type(self).__name__} {name!r}: shape= is required, one size per axis of {_axes_repr(fixed)}."
+                )
             raise ValueError(f"DistributionIndex {name!r}: axes and shape must be given together.")
         if axes is not None and shape is not None:
             validate_value_shape(f"{type(self).__name__} {name!r}", axes, tuple(shape))

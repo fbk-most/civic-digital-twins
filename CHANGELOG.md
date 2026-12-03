@@ -66,6 +66,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `(axis, size)` pairs; `.layout` is available while the axes are grouped by
   role.
 
+**Shape classes**
+
+- An `Index` subclass fixes its axes with the `axes=` class keyword, and
+  its variants inherit them:
+  `class ZoneTimeIndex(Index, axes=(ZONE, TIME_AXIS)): ...`,
+  `class ConstZoneTimeIndex(ConstIndex, ZoneTimeIndex): ...`,
+  `class DistributionZoneTimeIndex(DistributionIndex, ZoneTimeIndex): ...`.
+  Instances take the class's axes when `axes=` is not passed (a
+  `DistributionIndex` variant still takes `shape=`). Pyright accepts each
+  variant in a field annotated with the shape class, which the run-time
+  contract check verifies by axes, as for `TimeseriesIndex`.
+- `Annotated[Index, Axes(...)]` declares a field's axes inline, checked like
+  a shape-class field, also as the element type of a `list[...]` or
+  `dict[str, ...]` field. `Axes` is exported from `civic_digital_twins.dt_model`.
+
 **Other additions**
 
 - `axes.refine_axis(first, second)` — merges two same-name axes into the one
@@ -157,6 +172,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   naming the function and the axis. `InvalidFunctionResult` is a
   `ValueError`.
 
+**Shape classes**
+
+- **Breaking:** an index of a class carrying `FIXED_AXES` (e.g. one built
+  by `named_shape`) given an explicit `axes=` must list the class's axes, in
+  any order; other axes raise `ValueError`. A `named_shape` class in 0.12.0
+  used the explicit axes. A class combining two shape classes with
+  different axes, or redeclaring its base's axes as others, raises
+  `TypeError`.
+- The `DistributionIndex` variant built by `named_shape` is a subclass of
+  the plain shape class, like the `ConstIndex` variant.
+
 **Result readers**
 
 - `EvaluationResult.layout_of(index)` describes the `LabeledArray` returned
@@ -164,6 +190,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LabeledArray`'s `repr` shows the axis names as `axes=`.
 
 ### Deprecated
+
+- `named_shape(prefix, axes)` — declare the shape classes directly (see
+  *Shape classes* under Added), which Pyright can check. Emits
+  `DeprecationWarning` and will be removed in a future milestone.
 
 - `EvaluationResult.expected_value(index)` — use `expected(index).values`
   instead.  `expected_value()` returns the array at the size it is stored, so
