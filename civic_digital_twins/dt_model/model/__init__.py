@@ -4,6 +4,7 @@
 from ..axes import DOMAIN, ENSEMBLE, PARAMETER, Axis, AxisRole
 from .contracts import config, define, expose, functions, inputs, outputs
 from .index import (
+    Axes,
     AxesInferenceWarning,
     CategoricalIndex,
     ConditionalCategoricalIndex,
@@ -66,4 +67,5 @@ __all__ = [
     "PARAMETER",
     "TimeseriesIndex",
     "named_shape",
+    "Axes",
 ]

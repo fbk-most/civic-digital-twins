@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator
 from typing import Any, Literal, TypeVar, dataclass_transform, overload
 
 from ..axes import Axis
-from .index import GenericIndex, _verify_declared_axes
+from .index import Axes, GenericIndex, _verify_declared_axes
 from .model import ConfigTypeMismatchError
 
 __all__ = ["config", "define", "expose", "functions", "inputs", "outputs"]
@@ -321,17 +321,22 @@ def _validate_index_field(cls_name: str, field_name: str, val: Any, container_ma
 
 
 def _declared_axes(annotation: Any) -> tuple[Axis, ...] | None:
-    """Return the ``FIXED_AXES`` a field's resolved annotation declares, or ``None``.
+    """Return the axes a field's resolved annotation declares, or ``None``.
 
-    Recognizes a bare class carrying ``FIXED_AXES`` (e.g. ``TimeseriesIndex``,
-    or any user-defined shape following the same pattern), or a
-    ``list[...]``/``dict[str, ...]`` whose element type does. Returns
-    ``None`` for anything else — a plain ``Index``/``ConstIndex``/
+    Recognizes a shape class (a class carrying ``FIXED_AXES``, e.g.
+    ``TimeseriesIndex``), an ``Annotated[..., Axes(...)]`` annotation, or a
+    ``list[...]``/``dict[str, ...]`` whose element type is one of these.
+    Returns ``None`` for anything else — a plain ``Index``/``ConstIndex``/
     ``GenericIndex`` annotation, or an annotation that :func:`typing.get_type_hints`
-    could not resolve (left as a string) — so no shape check runs there,
-    same as today.
+    could not resolve (left as a string) — so no shape check runs there.
     """
     origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        base, *metadata = typing.get_args(annotation)
+        for item in metadata:
+            if isinstance(item, Axes):
+                return item.axes
+        return _declared_axes(base)
     if origin in (list, dict):
         args = typing.get_args(annotation)
         return _declared_axes(args[-1]) if args else None
@@ -403,7 +408,9 @@ def _make_io_decorator(marker: str):
         # and check it for FIXED_AXES; on failure (an annotation that cannot
         # be resolved), fields default to no declared shape, same as today.
         try:
-            hints = typing.get_type_hints(cls, globalns=vars(sys.modules[cls.__module__]), localns=vars(cls))
+            hints = typing.get_type_hints(
+                cls, globalns=vars(sys.modules[cls.__module__]), localns=vars(cls), include_extras=True
+            )
         except Exception:
             hints = {}
         field_axes = {name: _declared_axes(hint) for name, hint in hints.items()}

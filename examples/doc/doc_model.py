@@ -152,60 +152,67 @@ def _demo_02_timeseries_index() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Block: dd-cdt-model.md — Defining your own named shape: manual FIXED_AXES subclass
+# Block: dd-cdt-model.md — Shape classes
 # ---------------------------------------------------------------------------
 
 
-def _demo_named_shape_manual_subclass() -> None:
-    """Block: manual FIXED_AXES subclass (GridIndex/ConstGridIndex)."""
-    from typing import ClassVar
-
+def _demo_shape_classes() -> None:
+    """Block: shape classes (GridIndex/ConstGridIndex/DistributionGridIndex)."""
     import numpy as np
+    from scipy import stats
 
-    from civic_digital_twins.dt_model import ConstIndex, Index
-    from civic_digital_twins.dt_model.axes import Axis, DomainAxis, SpaceType
+    from civic_digital_twins.dt_model import ConstIndex, DistributionIndex, Index
+    from civic_digital_twins.dt_model.axes import DomainAxis, SpaceType
 
     x = DomainAxis("x", type=SpaceType(spacing=1.0))
     y = DomainAxis("y", type=SpaceType(spacing=1.0))
 
-    class GridIndex(Index):
-        FIXED_AXES: ClassVar[tuple[Axis, ...]] = (x, y)
+    class GridIndex(Index, axes=(x, y)): ...
 
-        def __init__(self, name, value=None):
-            super().__init__(name, value, axes=self.FIXED_AXES)
+    class ConstGridIndex(ConstIndex, GridIndex): ...
 
-    # A Const variant follows ConstTimeseriesIndex's own pattern: multiple
-    # inheritance, ConstIndex first so it wins construction, GridIndex second
-    # purely as a shape declaration.
-    class ConstGridIndex(ConstIndex, GridIndex):
-        def __init__(self, name, value):
-            super().__init__(name, value, axes=self.FIXED_AXES)
+    class DistributionGridIndex(DistributionIndex, GridIndex): ...
 
     grid = GridIndex("grid", np.ones((2, 2)))
     const_grid = ConstGridIndex("const_grid", np.zeros((2, 2)))
+    noise = DistributionGridIndex("noise", stats.norm, {"loc": 0.0, "scale": 1.0}, shape=(2, 2))
 
     assert grid.output_axes == (x, y)
     assert const_grid.output_axes == (x, y)
+    assert noise.output_axes == (x, y)
+    assert isinstance(noise, GridIndex)
 
 
 # ---------------------------------------------------------------------------
-# Block: dd-cdt-model.md — Defining your own named shape: named_shape() factory
+# Block: dd-cdt-model.md — Shape classes: inline shapes
 # ---------------------------------------------------------------------------
 
 
-def _demo_named_shape() -> None:
-    """Block: named_shape() factory."""
-    from civic_digital_twins.dt_model.axes import DOMAIN, Axis
+def _demo_inline_shapes() -> None:
+    """Block: Annotated[Index, Axes(...)] and Annotated[DistributionIndex, Axes(...)] fields."""
+    from typing import Annotated
 
-    x, y = Axis("x", DOMAIN), Axis("y", DOMAIN)
+    import numpy as np
+    from scipy import stats
 
-    from civic_digital_twins.dt_model import named_shape
+    from civic_digital_twins.dt_model import Axes, DistributionIndex, Index, inputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType
 
-    GridIndex, ConstGridIndex, DistributionGridIndex = named_shape("Grid", (x, y))
+    tree = DomainAxis("tree")
+    species = DomainAxis("species", type=SetType(labels=("oak", "pine")))
 
-    assert GridIndex.FIXED_AXES == (x, y)
-    assert ConstGridIndex.FIXED_AXES == (x, y)
-    assert DistributionGridIndex.FIXED_AXES == (x, y)
+    @inputs
+    class ForestInputs:
+        composition: Annotated[Index, Axes(tree, species)]
+        growth: Annotated[DistributionIndex, Axes(tree)]
+
+    forest = ForestInputs(
+        composition=Index("composition", np.zeros((4, 2)), axes=(tree, species)),
+        growth=DistributionIndex("growth", stats.uniform, {"loc": 0.0, "scale": 0.1}, axes=(tree,), shape=(4,)),
+    )
+
+    assert forest.composition.output_axes == (tree, species)
+    assert forest.growth.output_axes == (tree,)
 
 
 # ---------------------------------------------------------------------------
@@ -707,8 +714,8 @@ _demo_02_categorical_index_weight_free()
 _demo_03_conditional_categorical_index()
 _demo_04_conditional_distribution_index()
 _demo_02_timeseries_index()
-_demo_named_shape_manual_subclass()
-_demo_named_shape()
+_demo_shape_classes()
+_demo_inline_shapes()
 _demo_replace_axis()
 _demo_05_recommended_api()
 _demo_config_routing()

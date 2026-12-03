@@ -4,13 +4,14 @@
 
 import dataclasses
 import warnings
+from typing import Annotated
 
 import numpy as np
 import pytest
 
 from civic_digital_twins.dt_model import config, define, expose, inputs, outputs
 from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis, DomainAxis, SequenceType, SetType, TimeType
-from civic_digital_twins.dt_model.model.index import Index, TimeseriesIndex, named_shape
+from civic_digital_twins.dt_model.model.index import Axes, ConstIndex, DistributionIndex, Index, TimeseriesIndex
 from civic_digital_twins.dt_model.model.model import Model
 
 # ---------------------------------------------------------------------------
@@ -1096,11 +1097,12 @@ def test_field_requires_the_declared_axis_type():
 def test_field_requires_the_declared_labels():
     """A labelled contract axis rejects a value over a set axis without those labels."""
     zone = DomainAxis("zone", type=SetType(labels=("n", "s")))
-    ZoneIndex, _, _ = named_shape("Zone", (zone,))
+
+    class ZoneIndex(Index, axes=(zone,)): ...
 
     @inputs
     class Inputs:
-        field: ZoneIndex  # type: ignore[valid-type]
+        field: ZoneIndex
 
     sized = Index("sized", np.array([1.0, 2.0]), axes=(DomainAxis("zone", type=SetType(length=2)),))
     with pytest.raises(
@@ -1114,11 +1116,12 @@ def test_field_requires_the_declared_labels():
 def test_field_accepts_a_more_specific_axis_type():
     """A generic contract axis accepts a value whose axis carries more (e.g. a length)."""
     generic = DomainAxis("hour", type=TimeType())
-    HourIndex, _, _ = named_shape("Hour", (generic,))
+
+    class HourIndex(Index, axes=(generic,)): ...
 
     @inputs
     class Inputs:
-        field: HourIndex  # type: ignore[valid-type]
+        field: HourIndex
 
     specific = Index("specific", np.zeros(24), axes=(DomainAxis("hour", type=TimeType(length=24)),))
     assert Inputs(field=specific).field is specific  # type: ignore[arg-type]
@@ -1152,3 +1155,93 @@ def test_list_and_dict_fields_check_each_element_type():
         ListInputs(fields=[untyped])  # type: ignore[arg-type]
     with pytest.raises(ValueError, match=r"fields\['a'\]: requires axis 'time' typed TimeType\(\)"):
         DictInputs(fields={"a": untyped})  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Inline field shapes: Annotated[Index, Axes(...)]
+# ---------------------------------------------------------------------------
+
+_TREE = DomainAxis("tree")
+_SPECIES = DomainAxis("species", type=SetType(labels=("oak", "pine")))
+
+
+def test_annotated_axes_field_checks_the_value():
+    """An Annotated[Index, Axes(...)] field is checked like a shape-class field, in any axis order."""
+
+    @inputs
+    class Inputs:
+        species: Annotated[Index, Axes(_TREE, _SPECIES)]
+
+    matching = Index("species", np.zeros((2, 3)), axes=(_SPECIES, _TREE))
+    assert Inputs(species=matching).species is matching
+    with pytest.raises(ValueError, match=r"Inputs.species: declared axes .* do not match"):
+        Inputs(species=Index("other", np.zeros(3), axes=(_TREE,)))
+
+
+def test_annotated_axes_field_requires_the_declared_types():
+    """The value's axes must carry the declared types, as for a shape-class field."""
+
+    @inputs
+    class Inputs:
+        species: Annotated[Index, Axes(_SPECIES)]
+
+    unlabelled = Index("species", np.zeros(2), axes=(DomainAxis("species"),))
+    with pytest.raises(ValueError, match=r"requires axis 'species' typed SetType\(labels=\('oak', 'pine'\)\)"):
+        Inputs(species=unlabelled)
+
+
+def test_annotated_axes_on_const_and_distribution_fields():
+    """Axes(...) annotates a ConstIndex or DistributionIndex field the same way; the base type fixes the kind."""
+    from scipy import stats
+
+    @inputs
+    class Inputs:
+        counts: Annotated[ConstIndex, Axes(_TREE, _SPECIES)]
+        growth: Annotated[DistributionIndex, Axes(_TREE)]
+
+    counts = ConstIndex("counts", np.zeros((4, 2)), axes=(_TREE, _SPECIES))
+    growth = DistributionIndex("growth", stats.uniform, {"loc": 0.0, "scale": 0.1}, axes=(_TREE,), shape=(4,))
+    assert Inputs(counts=counts, growth=growth).growth is growth
+    with pytest.raises(ValueError, match=r"Inputs.growth: declared axes .* do not match"):
+        Inputs(counts=counts, growth=DistributionIndex("g", stats.uniform, {"loc": 0.0, "scale": 0.1}))
+
+
+def test_annotated_axes_applies_to_list_and_dict_elements():
+    """Axes(...) on the element type of a list or dict field checks each element."""
+
+    @inputs
+    class Inputs:
+        many: list[Annotated[Index, Axes(_TREE)]]
+        named: dict[str, Annotated[Index, Axes(_TREE)]]
+
+    good = Index("g", np.zeros(4), axes=(_TREE,))
+    bad = Index("b", 1.0)
+    Inputs(many=[good], named={"g": good})
+    with pytest.raises(ValueError, match=r"Inputs.many\[1\]: declared axes"):
+        Inputs(many=[good, bad], named={})
+    with pytest.raises(ValueError, match=r"Inputs.named\['b'\]: declared axes"):
+        Inputs(many=[], named={"b": bad})
+
+
+def test_annotated_without_axes_uses_the_annotated_type():
+    """Other Annotated metadata leaves the check to the annotated type (here a shape class)."""
+
+    @inputs
+    class Inputs:
+        series: Annotated[TimeseriesIndex, "documentation"]
+        free: Annotated[Index, "documentation"]
+
+    with pytest.raises(ValueError, match=r"Inputs.series: declared axes"):
+        Inputs(series=Index("s", 1.0), free=Index("f", 1.0))  # type: ignore[arg-type]
+    Inputs(series=TimeseriesIndex("s", np.zeros(3)), free=Index("f", np.zeros(2), axes=(_TREE,)))
+
+
+def test_axes_marker():
+    """Axes lists distinct axes and compares by them, in order."""
+    assert Axes(_TREE, _SPECIES) == Axes(_TREE, _SPECIES)
+    assert Axes(_TREE, _SPECIES) != Axes(_SPECIES, _TREE)
+    assert Axes(_TREE, _SPECIES) != (_TREE, _SPECIES)
+    assert hash(Axes(_TREE)) == hash(Axes(_TREE))
+    assert repr(Axes(_TREE)) == f"Axes({_TREE!r})"
+    with pytest.raises(ValueError, match=r"Axes\(tree, tree\) lists an axis more than once"):
+        Axes(_TREE, _TREE)

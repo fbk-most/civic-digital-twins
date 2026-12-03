@@ -27,6 +27,7 @@ from .engine.frontend.graph import HasNode
 from .engine.numpybackend.executor import Functor, NumpyBackend
 from .model import (
     AbstractIndexNotInInputsError,
+    Axes,
     AxesInferenceWarning,
     CategoricalIndex,
     ConditionalCategoricalIndex,
@@ -157,6 +158,7 @@ __all__ = [
     "ModelRunHandle",
     "ModelVariant",
     "named_shape",
+    "Axes",
     "NumpyBackend",
     "PARAMETER",
     "ParameterMeta",
