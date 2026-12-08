@@ -185,9 +185,20 @@ import functools
 from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple, Protocol, cast, runtime_checkable
 
+import numpy as np
 from numpy.typing import ArrayLike
 
-from ...axes import DOMAIN, Axis, BoundaryCondition, Reflect, refine_axis, replaced_axis, union_axes
+from ...axes import (
+    DOMAIN,
+    Axis,
+    BoundaryCondition,
+    Reflect,
+    declared_labels,
+    declared_length,
+    refine_axis,
+    replaced_axis,
+    union_axes,
+)
 from .. import atomic, compileflags
 
 Scalar = bool | float | int | str
@@ -557,6 +568,13 @@ class Node[T]:
         See :class:`replace_axes`.
         """
         return replace_axes(self, mapping)
+
+    def take(self, codes: Node | HasNode | Scalar, axis: Axis) -> Node[T]:
+        """Return a node looking up this node's value along *axis* at the positions *codes* name.
+
+        See :class:`take`.
+        """
+        return take(self, codes, axis)
 
 
 @runtime_checkable
@@ -1742,6 +1760,116 @@ class replace_axes[T](Node[T]):
         """Return a round-trippable SSA representation of the node."""
         mapping = "{" + ", ".join(f"{src!r}: {tgt!r}" for src, tgt in self.mapping) + "}"
         return f"n{self.id} = graph.replace_axes(node=n{self.node.id}, mapping={mapping}, name='{self.name}')"
+
+
+def take_positions(codes: ArrayLike, name: str, labels: Sequence[str] | None, length: int | None) -> np.ndarray:
+    """Return the positions along axis *name* that *codes* name, as an integer array of the same shape.
+
+    On an axis that declares *labels* (``SetType(labels=...)``), the codes
+    are labels; on any other axis (*labels* ``None``), integer positions
+    from 0. *length* is the axis's length, when known, to check positions
+    against.
+
+    Raises
+    ------
+    ValueError
+        If the codes are not labels on a labelled axis, or not integers on
+        another; if a label is not one of the axis's; or if a position is
+        negative or not below *length*.
+    """
+    arr = np.asarray(codes)
+    if labels is not None:
+        if arr.size and not all(isinstance(code, str) for code in arr.flat):
+            raise ValueError(
+                f"take: axis {name!r} declares labels {list(labels)}, so its codes are labels; got {arr.dtype} codes."
+            )
+        unknown = sorted({str(code) for code in arr.flat} - set(labels))
+        if unknown:
+            raise ValueError(f"take: codes {unknown} are not labels of axis {name!r} (labels: {list(labels)}).")
+        index = {label: i for i, label in enumerate(labels)}
+        return np.vectorize(index.__getitem__, otypes=[np.intp])(arr) if arr.size else arr.astype(np.intp)
+    if arr.dtype.kind not in "iu":
+        raise ValueError(
+            f"take: axis {name!r} declares no labels, so its codes are integer positions; got {arr.dtype} codes."
+        )
+    outside = sorted({int(code) for code in arr.flat if code < 0 or (length is not None and code >= length)})
+    if outside:
+        bound = f"0 to {length - 1}" if length is not None else "0 or more"
+        raise ValueError(f"take: positions {outside} are outside axis {name!r} ({bound}).")
+    return arr.astype(np.intp)
+
+
+class take[T](Node[T]):
+    """Looks up a node's value along an axis at the positions a second node names: a gather.
+
+    The value of each entity is read from a table over a category axis at
+    the entity's category. With *node* a table over ``SPECIES`` and *codes*
+    the species of each tree, over ``TREE``, the result is over ``TREE``:
+    each tree's value is the table's at its species. As ``numpy.take``, the
+    result carries *node*'s axes with *axis* replaced by the axes of
+    *codes*: a table over ``(SPECIES, TIME)`` gives a result over
+    ``(TREE, TIME)``. Other dimensions broadcast as usual.
+
+    On an axis that declares labels (``SetType(labels=...)``), the codes are
+    labels; on any other axis, integer positions from 0. Constant codes are
+    checked when the node is created, others when it is evaluated.
+
+    Args:
+        node: The table: a value carrying *axis*.
+        codes: The positions along *axis* to read, as labels or integers;
+            a value not carrying *axis*.
+        axis: The DOMAIN axis to look up along.
+        name: Optional node name for debugging.
+
+    Raises
+    ------
+    ValueError
+        If *axis* is not a DOMAIN axis, conflicts in type with the axis of
+        that name *node* carries, or is not carried by *node*; if *codes*
+        carries *axis*; if the axes of *codes* conflict in type with those of
+        *node*; or if constant codes are invalid (:func:`take_positions`).
+    """
+
+    def __init__(self, node: Node[T] | HasNode[T], codes: Node | HasNode | Scalar, axis: Axis, name: str = "") -> None:
+        super().__init__(name)
+        node = ensure_node(node)
+        codes = ensure_node(codes)
+        if axis.role != DOMAIN:
+            raise ValueError(f"take: only DOMAIN axes can be looked up along; {axis!r} is a {axis.role} axis.")
+        carried = node.output_axes
+        if axis not in carried:
+            raise ValueError(
+                f"take: the table does not carry axis {axis.name!r} (it carries {[ax.name for ax in carried]})."
+            )
+        if axis in codes.output_axes:
+            raise ValueError(f"take: the codes carry axis {axis.name!r}, which they are positions along.")
+        merged = union_axes(carried, (axis,))
+        position = merged.index(axis)
+        self.node = node
+        self.codes = codes
+        self.axis = merged[position]
+        self._output_axes = union_axes(merged[:position], codes.output_axes, merged[position + 1 :])
+        if isinstance(codes, constant):
+            take_positions(codes.value, axis.name, declared_labels(self.axis), declared_length(self.axis))
+        elif isinstance(codes, array_constant):
+            take_positions(codes.values, axis.name, declared_labels(self.axis), declared_length(self.axis))
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis looked up along."""
+        return (self.axis,)
+
+    @functools.cached_property
+    def output_axes(self) -> tuple[Axis, ...]:
+        """Return the table's axes, the looked-up axis replaced by the axes of the codes."""
+        return self._output_axes
+
+    def __repr__(self) -> str:
+        """Return a round-trippable SSA representation of the node."""
+        return (
+            f"n{self.id} = graph.take(node=n{self.node.id}, codes=n{self.codes.id}, axis={self.axis!r}, "
+            f"name='{self.name}')"
+        )
 
 
 # User-defined functions

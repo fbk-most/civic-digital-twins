@@ -528,6 +528,21 @@ evaluates the node as a transposed view of the DOMAIN block
 delegate to these methods; see
 [Moving a value between axes](dd-cdt-model.md#moving-a-value-between-axes).
 
+#### Looking up along an axis
+
+`graph.take(node, codes, axis)` (or `node.take(codes, axis)`) reads `node`
+along the DOMAIN axis `axis` at the positions `codes` name, as
+`numpy.take`. Its `output_axes` are the node's with `axis` replaced, in
+place, by the axes of `codes`; an axis carried by both appears once. The
+node must carry `axis` and `codes` must not. On an axis declaring labels,
+codes are labels, otherwise integer positions (`graph.take_positions`
+converts and checks them); constant codes are checked when the node is
+built. The NumPy backend expands the table to full extent along the axis,
+then gathers with `np.take_along_axis`, broadcasting the table and the codes
+along every other dimension (`kernels.take`). `GenericIndex.take` delegates
+to this method; see
+[Looking up a table at each entity's category](dd-cdt-model.md#looking-up-a-table-at-each-entitys-category).
+
 #### Accepting Index-Like Objects: the `HasNode` Protocol
 
 Graph-building functions (e.g. arithmetic operators, `graph.function_call`)

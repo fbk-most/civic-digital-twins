@@ -47,6 +47,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   none. The graph node is `graph.replace_axes`; the NumPy backend evaluates
   it as a transposed view (`kernels.replace_axes`).
 
+**Per-entity lookup**
+
+- `take(codes, axis)` on `GenericIndex` and `graph.Node`, and
+  `graph.take(table, codes, axis)` — reads a table over a category axis at
+  each entity's category: `table.take(codes, axis=CATEGORY)`, with `table`
+  over `CATEGORY` and `codes` over `ENTITY`, gives one value per entity: the
+  table's value at that entity's category. As `numpy.take`, the result carries
+  the table's axes with `axis` replaced by the axes of the codes. On an axis
+  with labels the codes are labels, otherwise integer positions; unknown
+  labels and positions outside the axis raise `ValueError`, when `take` is
+  called for constant codes and when evaluated otherwise. It replaces the
+  one-hot pattern (an extra category axis multiplied by the table and
+  summed). The graph node is `graph.take`; the NumPy backend evaluates it
+  with `np.take_along_axis` (`kernels.take`).
+
 **Result readers**
 
 - `EvaluationResult.expected(index, axes=None)` — the expected value over

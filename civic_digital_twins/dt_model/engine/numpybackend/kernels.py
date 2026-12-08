@@ -13,7 +13,7 @@ reach without duplicating it — two independent copies would drift the first
 time either one got a bugfix or optimization the other didn't. This module is
 that one place.
 
-``expand_to_extent``, ``replace_axes``, ``to_signature`` and
+``expand_to_extent``, ``replace_axes``, ``take``, ``to_signature`` and
 ``from_signature`` are shared for the same reason: the executor applies them
 (the first to the operand of every axis-aware operator, the last two around
 a function with a declared axis signature), and the debug codegen must
@@ -29,6 +29,7 @@ import from here.
 import numpy as np
 
 from ...axes import BoundaryCondition, Constant, Linear, Nearest, Neumann, Wrap
+from ..frontend.graph import take_positions
 
 
 def _align_to_domain(arr: np.ndarray, n_domain: int) -> np.ndarray:
@@ -169,6 +170,39 @@ def replace_axes(x: np.ndarray, sources: tuple[int, ...], targets: tuple[int, ..
         order[s] = t
     lead = arr.ndim - n_domain
     return np.transpose(arr, [*range(lead), *(lead + d for d in order)])
+
+
+def take(
+    x: np.ndarray, codes: np.ndarray, *, axis: int, name: str, labels: tuple[str, ...] | None, n_domain: int
+) -> np.ndarray:
+    """Read *x* along the DOMAIN dimension *axis* at the positions *codes* name.
+
+    The result does not vary along *axis* (size 1 there); along every other
+    dimension, *x* and *codes* broadcast. A code is one of *labels* if the
+    axis declares labels, an integer position otherwise
+    (:func:`~..frontend.graph.take_positions`).
+
+    Args:
+        x: The table, at full extent along *axis*. Its trailing dimensions
+            are matched to the trailing DOMAIN axes.
+        codes: The positions to read, of size 1 along *axis*.
+        axis: The DOMAIN dimension to read along, as a negative offset from
+            the end (as returned by :func:`~...axes.domain_axis_position`).
+        name: The name of the axis, for error messages.
+        labels: The labels the axis declares, or ``None``.
+        n_domain: The number of DOMAIN dimensions.
+
+    Raises
+    ------
+    ValueError
+        If a code is invalid for the axis or outside the table's extent.
+    """
+    arr = _align_to_domain(np.asarray(x), n_domain)
+    positions = _align_to_domain(take_positions(codes, name, labels, arr.shape[axis]), n_domain)
+    ndim = max(arr.ndim, positions.ndim)
+    arr = arr.reshape((1,) * (ndim - arr.ndim) + arr.shape)
+    positions = positions.reshape((1,) * (ndim - positions.ndim) + positions.shape)
+    return np.take_along_axis(arr, positions, axis=ndim + axis)
 
 
 def shift(x: np.ndarray, periods: int, *, axis: int, fill_value: float) -> np.ndarray:

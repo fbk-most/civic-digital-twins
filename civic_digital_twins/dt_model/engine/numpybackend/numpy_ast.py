@@ -16,7 +16,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from ...axes import BoundaryCondition, Constant, Neumann, domain_axis_position
+from ...axes import BoundaryCondition, Constant, Neumann, declared_labels, domain_axis_position
 from ..frontend import graph
 from .kernels import (
     expand_to_extent as _expand_to_extent,  # noqa: F401 (re-exported: generated code calls it by this name)
@@ -26,6 +26,7 @@ from .kernels import gradient as _gradient  # noqa: F401 (re-exported: generated
 from .kernels import laplacian as _laplacian  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import replace_axes as _replace_axes  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import shift as _shift  # noqa: F401 (re-exported: generated code calls it by this name)
+from .kernels import take as _take  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import to_signature as _to_signature  # noqa: F401 (re-exported: generated code calls it by this name)
 
 
@@ -103,6 +104,7 @@ _operation_names: dict[type[graph.Node], str] = {
     # broadcast (structural passthrough)
     graph.broadcast_to: "asarray",
     graph.replace_axes: "replace_axes",
+    graph.take: "take",
     # internal
     _InternalTestingNode: "_internal_testing",
 }
@@ -112,17 +114,19 @@ _BARE_NAME_OPERATIONS: tuple[type[graph.Node], ...] = (
     graph.gradient,
     graph.laplacian,
     graph.replace_axes,
+    graph.take,
 )
 """Node types whose generated call targets a bare, underscore-prefixed name
 (``_<name>``) rather than ``np.<name>``.
 
 ``shift`` (fill-padded, unlike the circular ``roll``), ``gradient``,
-``laplacian`` (finite-difference stencils honoring a boundary condition) and
-``replace_axes`` (a transposition computed from the axis pairs) have no
-single-call NumPy equivalent, so they render as calls to
+``laplacian`` (finite-difference stencils honoring a boundary condition),
+``replace_axes`` (a transposition computed from the axis pairs) and ``take``
+(a gather at labels or positions, checked) have no single-call NumPy
+equivalent, so they render as calls to
 :func:`kernels.shift`/:func:`kernels.gradient`/:func:`kernels.laplacian`/
-:func:`kernels.replace_axes` (imported above as ``_shift``/``_gradient``/
-``_laplacian``/``_replace_axes``) instead —
+:func:`kernels.replace_axes`/:func:`kernels.take` (imported above as
+``_shift``/``_gradient``/``_laplacian``/``_replace_axes``/``_take``) instead —
 mirroring how :func:`_graph_function_to_ast_expr` already renders
 user-defined functions as bare-name calls. The leading underscore is added
 at the call site (see "create function call expr" below), not stored in
@@ -399,6 +403,24 @@ def _simple_graph_node_to_ast_expr(
         targets = tuple(_axis_as_tuple(tgt, domain_axes)[0] for _, tgt in node.mapping)
         kwargs.append(ast.keyword("sources", ast.Tuple(elts=[ast.Constant(value=p) for p in sources])))
         kwargs.append(ast.keyword("targets", ast.Tuple(elts=[ast.Constant(value=p) for p in targets])))
+        kwargs.append(ast.keyword("n_domain", ast.Constant(value=len(domain_axes))))
+
+    # 14b. evaluate take (gather along a DOMAIN dimension)
+    elif isinstance(node, graph.take):
+        (position,) = _axis_as_tuple(node.axis, domain_axes)
+        posargs.append(_operand_ast_expr(node.node, (position,), domain_extents))
+        posargs.append(ast.Name(id=_node_name(node.codes), ctx=ast.Load()))
+        kwargs.append(ast.keyword("axis", ast.Constant(value=position)))
+        labels = declared_labels(node.axis)
+        kwargs.append(ast.keyword("name", ast.Constant(value=node.axis.name)))
+        kwargs.append(
+            ast.keyword(
+                "labels",
+                ast.Tuple(elts=[ast.Constant(value=label) for label in labels])
+                if labels is not None
+                else ast.Constant(value=None),
+            )
+        )
         kwargs.append(ast.keyword("n_domain", ast.Constant(value=len(domain_axes))))
 
     # 15. evaluate broadcast_to (structural passthrough, no reshape)
