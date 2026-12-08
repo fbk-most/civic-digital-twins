@@ -23,7 +23,7 @@ from civic_digital_twins.dt_model.model.model import (
     ModelContractWarning,
 )
 
-c1: Distribution = stats.norm(loc=2.0, scale=1.0)  # type: ignore[assignment]
+c1: Distribution = stats.norm(loc=2.0, scale=1.0)
 
 
 # ---------------------------------------------------------------------------

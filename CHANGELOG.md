@@ -99,6 +99,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arguments and result; `numpy_ast.graph_node_to_numpy_code(..., signature=)`
   renders them, so trace output replays a signed function as the executor
   calls it.
+- The public `graph` module exports `minimum`, `logical_and`, `logical_or`,
+  `logical_xor`, `logical_not`, `sqrt`, `abs`, `sign`, `floor`, `ceil` and
+  `round`, mirroring NumPy:
+  `graph.minimum(graph.maximum(x, 0.0), 1.0)` clamps `x` to `[0, 1]`.
+  Element-wise operations and `where` accept scalar operands for Pyright
+  as well as at run time.
 
 ### Changed
 
@@ -226,6 +232,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AssertionError` after the evaluation, and under `python -O` the evaluation
   completed with the wrong axis length; it raises `InvalidFunctionResult`
   when the function returns.
+- `AxesInferenceWarning` checked only the outermost node of a formula:
+  `Index("x", graph.exp(a * b))` or `Index("x", (a * b) + 1)` did not warn
+  about the outer product. Every node of the formula is checked, down to the
+  indexes it uses, including an outer product that a reduction removes
+  again (`(a * b).sum(axis=B)`): declare `axes=` on the result to state it.
+  An unsigned `function_call` inside a formula also warns.
+- Pyright rejected frozen scipy distributions as a `Distribution`, e.g. in
+  `Scenario(model, overrides={x: stats.norm(loc=2.0, scale=0.1)})`. The
+  `Distribution` protocol lists `rvs(size=None, random_state=None)`,
+  `cdf(x)`, `mean()` and `std()`, which frozen scipy distributions satisfy.
 
 ## [0.12.0] - 2026-09-23
 

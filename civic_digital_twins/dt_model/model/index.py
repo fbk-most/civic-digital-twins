@@ -9,6 +9,7 @@ be a constant, a distribution, or a symbolic expression.
 
 import types
 import warnings
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, ClassVar, Protocol, cast, runtime_checkable
@@ -25,7 +26,7 @@ from ..axes import (
     union_axes,
     validate_value_shape,
 )
-from ..engine.frontend import graph
+from ..engine.frontend import graph, linearize
 
 
 class AxesInferenceWarning(UserWarning):
@@ -45,7 +46,7 @@ def _combining_operand_axes(node: graph.Node) -> list[tuple[Axis, ...]] | None:
     "Combining" means a node whose ``output_axes`` is the union of several
     independently axis-carrying operands — ``BinaryOp``, ``where``, and
     ``MultiClauseOp``. Those are the only shapes that can produce the emergent
-    outer product :func:`_surprising_axes_reason` looks for.
+    outer product :func:`_node_surprising_axes_reason` looks for.
     """
     if isinstance(node, graph.BinaryOp):
         return [node.left.output_axes, node.right.output_axes]
@@ -58,8 +59,16 @@ def _combining_operand_axes(node: graph.Node) -> list[tuple[Axis, ...]] | None:
     return None
 
 
-def _surprising_axes_reason(node: graph.Node) -> str | None:
-    """Return why *node*'s inferred axes may be unintended, or ``None`` if they look fine.
+_FORMULA_INDEX_NODES: "weakref.WeakSet[graph.Node]" = weakref.WeakSet()
+"""Nodes of the formula-backed indexes created so far, by identity.
+
+Each was checked by :func:`_surprising_axes_reason` when its index was
+created, so a later formula that uses the index stops there.
+"""
+
+
+def _node_surprising_axes_reason(node: graph.Node) -> str | None:
+    """Return why *node*'s own inferred axes may be unintended, or ``None``.
 
     Two independent triggers:
 
@@ -84,6 +93,27 @@ def _surprising_axes_reason(node: graph.Node) -> str | None:
     result = set(node.output_axes)
     if all(set(operand) != result for operand in operand_axes):
         return "combining operands with disjoint axes produced a result broader than any single operand"
+    return None
+
+
+def _surprising_axes_reason(root: graph.Node) -> str | None:
+    """Return why the formula *root*'s inferred axes may be unintended, or ``None`` if they look fine.
+
+    Every node of the formula is checked (:func:`_node_surprising_axes_reason`),
+    down to the nodes of other formula-backed indexes, which were checked when
+    those indexes were created. A node is reported even if a later reduction
+    removes its axes: ``(x * w).sum(axis=zone)`` with ``w`` mislabelled over
+    ``district`` is an outer product reduced to ``(district,)``, and only the
+    reduction's own axes tell it apart from a deliberate one.
+    """
+    if root in _FORMULA_INDEX_NODES:
+        return None
+    for node in linearize.forest(root, boundary=_FORMULA_INDEX_NODES):
+        if node is not root and node in _FORMULA_INDEX_NODES:
+            continue
+        reason = _node_surprising_axes_reason(node)
+        if reason is not None:
+            return reason
     return None
 
 
@@ -184,31 +214,28 @@ def _require_space_type(axis: Axis) -> SpaceType:
 
 @runtime_checkable
 class Distribution(Protocol):
-    """Protocol for scipy compatible distributions."""
+    """Protocol for scipy compatible distributions.
 
-    def cdf(
-        self,
-        x: float | np.ndarray,
-        *args,
-        **kwds,
-    ) -> np.ndarray:
+    A frozen scipy distribution, continuous or discrete (``stats.norm(loc=0.0,
+    scale=1.0)``, ``stats.poisson(mu=3.0)``), satisfies it. Each method takes
+    exactly the arguments listed, so an implementation with stricter
+    signatures conforms.
+    """
+
+    def rvs(self, size: Any = None, random_state: Any = None) -> Any:
+        """Draw random variates."""
+        ...  # pragma: no cover
+
+    def cdf(self, x: Any, /) -> Any:
         """Cumulative distribution function."""
         ...  # pragma: no cover
 
-    def rvs(
-        self,
-        size: int | tuple[int, ...] | None = None,
-        **kwargs,
-    ) -> float | np.ndarray:
-        """Random variable sampling."""
+    def mean(self) -> Any:
+        """Return the mean of the distribution."""
         ...  # pragma: no cover
 
-    def mean(self, *args, **kwds) -> float | np.ndarray:
-        """Random variable mean."""
-        ...  # pragma: no cover
-
-    def std(self, *args, **kwds) -> float | np.ndarray:
-        """Random variable standard deviation."""
+    def std(self) -> Any:
+        """Return the standard deviation of the distribution."""
         ...  # pragma: no cover
 
 
@@ -828,7 +855,11 @@ class Index(GenericIndex):
     Declaring ``axes=`` on a formula is also how you state intent: an
     undeclared formula whose inferred axes look accidental — an outer product
     emerging from operands with disjoint axes, or an unsigned ``function_call``
-    whose union may over-estimate — raises :class:`AxesInferenceWarning`.
+    whose union may over-estimate — raises :class:`AxesInferenceWarning`. Every
+    node of the formula is checked, down to the indexes it uses:
+    ``Index("x", graph.exp(a * b))`` and ``Index("x", (a * b).sum(axis=B))``
+    warn. Declaring the expected axes (``axes=(A,)``) silences the warning and
+    verifies the result.
 
     For distribution-backed indexes use :class:`DistributionIndex`.
 
@@ -946,6 +977,7 @@ class Index(GenericIndex):
             self._sizes = {}
             if axes is None:
                 _warn_if_axes_surprising(f"{type(self).__name__} {name!r}", value)
+            _FORMULA_INDEX_NODES.add(value)
 
         # Concrete value: placeholder injected by Scenario at evaluation time.
         elif value is not None:

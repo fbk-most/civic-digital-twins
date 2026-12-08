@@ -21,6 +21,7 @@ from civic_digital_twins.dt_model.engine.numpybackend import executor
 from civic_digital_twins.dt_model.model.index import (
     CategoricalIndex,
     ConditionalCategoricalIndex,
+    Distribution,
     DistributionIndex,
     named_shape,
 )
@@ -492,6 +493,55 @@ def test_index_signed_function_call_does_not_warn(recwarn):
     assert len(recwarn) == 0
 
 
+_SPACE = Axis("space", DOMAIN)
+
+
+def _disjoint_operands() -> tuple[TimeseriesIndex, Index]:
+    return TimeseriesIndex("a", np.array([1.0, 2.0])), Index("b", np.array([1.0, 2.0, 3.0]), axes=(_SPACE,))
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(lambda n: graph.exp(n), id="exp"),
+        pytest.param(lambda n: n + 1.0, id="plus-scalar"),
+        pytest.param(lambda n: -n, id="negate"),
+        pytest.param(lambda n: graph.where(n > 0.0, n, 0.0), id="where"),
+    ],
+)
+def test_index_warns_on_an_outer_product_inside_the_formula(wrap):
+    """An outer product anywhere in the formula warns, not only at its root."""
+    a, b = _disjoint_operands()
+    with pytest.warns(AxesInferenceWarning, match="broader than any single operand"):
+        Index("c", wrap(a * b))
+
+
+def test_index_warns_on_an_unsigned_function_call_inside_the_formula():
+    """An unsigned function_call anywhere in the formula warns."""
+    a, _ = _disjoint_operands()
+    with pytest.warns(AxesInferenceWarning, match="function_call"):
+        Index("r", graph.function_call("smooth", a.node) * 2.0)
+
+
+def test_index_outer_product_reduced_along_one_of_its_axes_warns(recwarn):
+    """An outer product warns even when a reduction removes its axes; declaring the result's axes silences it."""
+    a, b = _disjoint_operands()
+    with pytest.warns(AxesInferenceWarning, match="broader than any single operand"):
+        Index("c", (a * b).sum(axis=_SPACE))
+    recwarn.clear()
+    Index("d", (a * b).sum(axis=_SPACE), axes=(TIME_AXIS,))
+    assert len(recwarn) == 0
+
+
+def test_index_formula_stops_at_other_formula_indexes(recwarn):
+    """An index built from a formula was checked when created: using it later does not warn again."""
+    a, b = _disjoint_operands()
+    product = Index("ab", a * b, axes=(TIME_AXIS, _SPACE))
+    Index("c", graph.exp(product) + 1.0)
+    Index("d", product)
+    assert len(recwarn) == 0
+
+
 # ---------------------------------------------------------------------------
 # Reduction-axis default resolution
 # ---------------------------------------------------------------------------
@@ -831,6 +881,14 @@ def test_index_neg_evaluates_correctly():
 # ---------------------------------------------------------------------------
 # DistributionIndex — properties and params setter
 # ---------------------------------------------------------------------------
+
+
+def test_frozen_scipy_distributions_are_distributions():
+    """Frozen scipy distributions, continuous and discrete, satisfy Distribution for Pyright and at run time."""
+    continuous: Distribution = stats.norm(loc=2.0, scale=0.1)
+    discrete: Distribution = stats.poisson(mu=3.0)
+    assert isinstance(continuous, Distribution)
+    assert isinstance(discrete, Distribution)
 
 
 def test_distribution_index_distribution_property():

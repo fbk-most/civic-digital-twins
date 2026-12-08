@@ -671,11 +671,11 @@ class BinaryOp[T](Node[T]):
     """Base class for binary operations.
 
     Args:
-        left: First input node
-        right: Second input node
+        left: First input node; an index or a scalar becomes a node
+        right: Second input node; an index or a scalar becomes a node
     """
 
-    def __init__(self, left: Node[T] | HasNode[T], right: Node[T] | HasNode[T], name="") -> None:
+    def __init__(self, left: Node[T] | HasNode[T] | Scalar, right: Node[T] | HasNode[T] | Scalar, name="") -> None:
         super().__init__(name)
         self.left = ensure_node(left)
         self.right = ensure_node(right)
@@ -690,10 +690,10 @@ class UnaryOp[T](Node[T]):
     """Base class for unary operations.
 
     Args:
-        node: Input node
+        node: Input node; an index or a scalar becomes a node
     """
 
-    def __init__(self, node: Node[T] | HasNode[T], name="") -> None:
+    def __init__(self, node: Node[T] | HasNode[T] | Scalar, name="") -> None:
         super().__init__(name)
         self.node = ensure_node(node)
 
@@ -943,12 +943,16 @@ class where[C, T](Node[T]):
 
     Args:
         condition: Boolean tensor
-        then: Values to use where condition is True
-        otherwise: Values to use where condition is False
+        then: Values to use where condition is True (a node, an index or a scalar)
+        otherwise: Values to use where condition is False (a node, an index or a scalar)
     """
 
     def __init__(
-        self, condition: Node[C] | HasNode[C], then: Node[T] | HasNode[T], otherwise: Node[T] | HasNode[T], name=""
+        self,
+        condition: Node[C] | HasNode[C],
+        then: Node[T] | HasNode[T] | Scalar,
+        otherwise: Node[T] | HasNode[T] | Scalar,
+        name="",
     ) -> None:
         super().__init__(name)
         self.condition = ensure_node(condition)
