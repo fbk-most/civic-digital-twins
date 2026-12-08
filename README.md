@@ -174,7 +174,7 @@ from civic_digital_twins import dt_model
 
 ## Minimum Python Version
 
-Python 3.12. Tested against Python 3.12, 3.13, and 3.14.
+Python 3.12. Tested against Python 3.12, 3.13, 3.14, and 3.15.
 
 ## API Stability Guarantees
 

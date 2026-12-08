@@ -46,7 +46,8 @@ Configured under Settings → Rules → Rulesets.
 - Require a pull request, 0 approvals, merge method **merge** only.
 - Required status checks (branch must be up to date): `SPDX headers`,
   `Dependency audit`, `Version has no +dev marker`, `Test with Python 3.12`,
-  `Test with Python 3.13`, `Test with Python 3.14` — all from `CI (release)`.
+  `Test with Python 3.13`, `Test with Python 3.14`, `Test with Python 3.15` —
+  all from `CI (release)`.
 
 `main` accepts merge commits only because squashing or rebasing the
 `dev → main` PR would create commits unrelated to `dev`'s own, detaching `dev`
