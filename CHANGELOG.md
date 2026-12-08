@@ -206,6 +206,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Deprecated
 
+- Python 3.12 — importing `civic_digital_twins` on Python 3.12 emits a
+  `FutureWarning`; support will be removed in a future milestone. Upgrade to
+  Python 3.13 or later.
 - `named_shape(prefix, axes)` — declare the shape classes directly (see
   *Shape classes* under Added), which Pyright can check. Emits
   `DeprecationWarning` and will be removed in a future milestone.
