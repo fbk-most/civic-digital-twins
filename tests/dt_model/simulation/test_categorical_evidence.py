@@ -238,7 +238,7 @@ def _score(season, weather, crowd) -> Index:
     ],
 )
 def test_scenario_evidence_equals_conditioning_the_unrestricted_result(evidence):
-    """E[y | evidence] from a scenario equals the weighted mean of y over the matching samples of the full ensemble."""
+    """E[y | evidence] from a scenario equals the full ensemble's result conditioned on the evidence by its readers."""
     season, weather, crowd = _chain()
     y = _score(season, weather, crowd)
     model = _model(season, weather, crowd, y)
@@ -246,11 +246,10 @@ def test_scenario_evidence_equals_conditioning_the_unrestricted_result(evidence)
 
     full = Scenario(model)
     full_result = Evaluation(full).evaluate(ensemble=CrossProductEnsemble(full))
-    mask = np.ones(full_result.weights.shape, dtype=bool)
-    for name, allowed in evidence.items():
-        mask &= np.isin(full_result.samples(by_name[name]).values, allowed)
-    w = full_result.weights * mask
-    conditioned = float((w * full_result.samples(y).values).sum() / w.sum())
+    by = [by_name[name] for name in evidence]
+    probabilities = full_result.probabilities(by=by).sel(**evidence).values
+    expected = full_result.expected(y, by=by).sel(**evidence).values
+    conditioned = float((probabilities * expected).sum() / probabilities.sum())
 
     restricted = Scenario(model, overrides={by_name[k]: v for k, v in evidence.items()})
     restricted_result = Evaluation(restricted).evaluate(ensemble=CrossProductEnsemble(restricted))

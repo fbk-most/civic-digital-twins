@@ -118,6 +118,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `ConditionalCategoricalIndex` accepts `list[str]` overrides (a set of
   allowed outcomes) and `dict[str, float]` overrides (new probabilities, the
   same under every outcome of its parents), like a `CategoricalIndex`.
+- `EvaluationResult.probabilities(by=...)` and `EvaluationResult.expected(idx, by=...)`
+  read a result by categorical outcome: the joint probabilities of the
+  outcomes of the categoricals in `by`, and the expected value of `idx` given
+  them, with the weights renormalised and the other categoricals
+  marginalised. Each categorical gives a DOMAIN axis named after it and
+  labelled with its support (`.sel(weather="rainy")`). An outcome without
+  samples has probability 0 and expected value NaN. Exact for
+  `CrossProductEnsemble`, estimates for sampling ensembles.
 
 ### Changed
 

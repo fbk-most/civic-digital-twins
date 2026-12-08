@@ -471,6 +471,56 @@ def _demo_categorical_conditioning() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Reading results by categorical outcome
+# ---------------------------------------------------------------------------
+
+
+def _demo_reading_by_outcome() -> None:
+    """Block: probabilities() and expected(by=) read a result branch by branch."""
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, ConditionalCategoricalIndex, CrossProductEnsemble, Evaluation, Index, Model, Scenario,
+        define, graph, inputs, outputs,
+    )
+
+    season = CategoricalIndex("season", {"july": 0.5, "august": 0.5})
+    weather = ConditionalCategoricalIndex(
+        "weather", [season], ["good", "rainy"],
+        lambda season: {"good": 0.7, "rainy": 0.3} if season == "july" else {"good": 0.8, "rainy": 0.2},
+    )
+
+    @define("DemoByOutcome")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            season: CategoricalIndex
+            weather: ConditionalCategoricalIndex
+
+        @outputs
+        class Outputs:
+            visitors: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            visitors = Index(
+                "visitors",
+                graph.where(inputs.season == "july", 1000.0, 1500.0)
+                * graph.where(inputs.weather == "good", 1.0, 0.6),
+            )
+            return DemoModel.Outputs(visitors=visitors)
+
+    model = DemoModel(inputs=DemoModel.Inputs(season=season, weather=weather))
+    scenario = Scenario(model)
+    result = Evaluation(scenario).evaluate(ensemble=CrossProductEnsemble(scenario))
+
+    p = result.probabilities(by=[season, weather])  # season × weather, summing to 1
+    print(p.sel(season="july", weather="rainy").values)  # 0.15
+    by_weather = result.expected(model.outputs.visitors, by=[weather])
+    print(by_weather.sel(weather="rainy").values)  # 720.0 = E[visitors | rainy]
+    assert abs(float(p.sel(season="july", weather="rainy").values) - 0.15) < 1e-12
+    assert abs(float(by_weather.sel(weather="rainy").values) - 720.0) < 1e-9
+
+
+# ---------------------------------------------------------------------------
 # Block: dd-cdt-model.md — CrossProductEnsemble: filtering CategoricalSamplingWarning
 # ---------------------------------------------------------------------------
 
@@ -806,6 +856,7 @@ _demo_08_contract_warnings()
 _demo_contract_violations_bad_good_model()
 _demo_12_distribution_ensemble()
 _demo_categorical_conditioning()
+_demo_reading_by_outcome()
 _demo_categorical_sampling_warning()
 _demo_14_15_end_to_end()
 _demo_reading_results()

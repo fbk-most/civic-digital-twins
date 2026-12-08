@@ -1185,7 +1185,8 @@ grid.
 | API | Description |
 | --- | ----------- |
 | `result[idx]` | Raw array for `idx` as stored: canonical `(*PARAMETER, *ENSEMBLE, *DOMAIN)` layout, size 1 along the axes it does not vary on. |
-| `result.expected(idx, axes=None)` | Expected value over the ensemble, as a `LabeledArray` over PARAMETER axes and the DOMAIN axes `idx` carries, at full size (§ [Reading results](#reading-results)). |
+| `result.expected(idx, by=None, axes=None)` | Expected value over the ensemble, as a `LabeledArray` over PARAMETER axes and the DOMAIN axes `idx` carries, at full size (§ [Reading results](#reading-results)); with `by=`, given the outcomes of those categoricals (§ [Reading results by categorical outcome](#reading-results-by-categorical-outcome)). |
+| `result.probabilities(by=..., axes=None)` | Joint probabilities of the outcomes of the categoricals in `by`, as a `LabeledArray` summing to 1. |
 | `result.samples(idx, axes=None)` | The ensemble's samples, as a `LabeledArray` that also keeps the ENSEMBLE axes. |
 | `result.layout_of(idx)` | The `AxisLayout` of `result.expected(idx)`. |
 | `result.weights` | Joint weight array (outer product of per-axis weights). |
@@ -1233,6 +1234,45 @@ print([ax.name for ax in samples.axes])  # ['_ensemble', 'time', 'zone']
 
 `LabeledArray.dims` (the axis names) is deprecated in favour of `.axes`, and
 selecting by position through `.sel()` in favour of `.isel()`.
+
+### Reading results by categorical outcome
+
+`result.probabilities(by=...)` and `result.expected(idx, by=...)` read a result
+branch by branch, for the categoricals in `by` (index objects):
+
+```python
+p = result.probabilities(by=[season, weather])  # season × weather, summing to 1
+print(p.sel(season="july", weather="rainy").values)  # 0.15
+by_weather = result.expected(model.outputs.visitors, by=[weather])
+print(by_weather.sel(weather="rainy").values)  # 720.0 = E[visitors | rainy]
+```
+
+- Each categorical in `by` gives a DOMAIN axis named after it and labelled
+  with its support, so `.sel(weather="rainy")` selects an outcome. In
+  `expected`, these axes come after the PARAMETER axes and before the DOMAIN
+  axes of `idx`.
+- An entry of `expected` is the weighted average of `idx` over the samples
+  with those outcomes, with their weights renormalised: `E[idx | outcomes]`.
+  Categoricals not in `by` are marginalised with their probabilities. This
+  differs from the plain mean of the matching samples whenever their weights
+  differ, e.g. when the samples of a marginal come from branches of
+  different probability.
+- An entry of `probabilities` is the total weight of the samples with those
+  outcomes. An outcome without samples (excluded by an override, or never
+  drawn) has probability 0 and expected value NaN.
+- The values are exact for `CrossProductEnsemble`, which enumerates the
+  categoricals, and estimates for an ensemble that samples them.
+- `by` takes `CategoricalIndex` and `ConditionalCategoricalIndex` objects,
+  each once, whose names differ from each other and from the axes of `idx`.
+  A categorical swept as a parameter has no outcome per sample: select on
+  its PARAMETER axis instead.
+
+Reading a scenario's result by outcome is conditioning: with the season and
+weather of
+[Categorical overrides](#categorical-overrides-conditioning-not-intervention),
+`result.expected(visitors, by=[weather]).sel(weather="rainy")` on the full
+scenario equals `expected(visitors)` on the scenario that fixes the weather
+to `"rainy"`.
 
 ### End-to-End Example
 
