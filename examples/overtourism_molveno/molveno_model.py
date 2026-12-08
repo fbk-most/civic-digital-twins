@@ -973,9 +973,8 @@ class MolvenoEvaluator(ModelEvaluator[MolvenoModel, MolvenoOutput]):
         pvs = [model.inputs.pv_tourists, model.inputs.pv_excursionists]
         tt = np.linspace(0, self._t_max, self._t_sample + 1)
         ee = np.linspace(0, self._e_max, self._e_sample + 1)
-        # String categorical overrides make the index concrete (excluded from abstract_indexes),
-        # so sample_across can't resolve them as parents of pv_*. Convert to list form so
-        # the category remains abstract with probability 1.0 for that single value.
+        # A one-element list is the same evidence as the string: the categorical is
+        # enumerated with that single value, so sample_across resolves it as a parent of pv_*.
         sampling_overrides = {
             idx: ([val] if isinstance(idx, CategoricalIndex) and isinstance(val, str) else val)
             for idx, val in scenario.overrides.items()

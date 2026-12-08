@@ -431,6 +431,46 @@ def _demo_12_distribution_ensemble() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Categorical overrides: conditioning, not intervention
+# ---------------------------------------------------------------------------
+
+
+def _demo_categorical_conditioning() -> None:
+    """Block: fixing a conditional categorical conditions its parent by Bayes' rule."""
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, ConditionalCategoricalIndex, CrossProductEnsemble, Model, Scenario, define, inputs,
+        outputs,
+    )
+
+    season = CategoricalIndex("season", {"july": 0.5, "august": 0.5})
+    weather = ConditionalCategoricalIndex(
+        "weather", [season], ["good", "rainy"],
+        lambda season: {"good": 0.7, "rainy": 0.3} if season == "july" else {"good": 0.8, "rainy": 0.2},
+    )
+
+    @define("DemoConditioning")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            season: CategoricalIndex
+            weather: ConditionalCategoricalIndex
+
+        @outputs
+        class Outputs:
+            pass
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            return DemoModel.Outputs()
+
+    model = DemoModel(inputs=DemoModel.Inputs(season=season, weather=weather))
+    rainy = Scenario(model, overrides={weather: "rainy"})
+    ensemble = CrossProductEnsemble(rainy)
+    p_july = ensemble.ensemble_weights[0][ensemble.assignments()[season] == "july"].sum()   # 0.6
+    assert abs(p_july - 0.6) < 1e-12
+
+
+# ---------------------------------------------------------------------------
 # Block: dd-cdt-model.md — CrossProductEnsemble: filtering CategoricalSamplingWarning
 # ---------------------------------------------------------------------------
 
@@ -765,6 +805,7 @@ _demo_06_scenario_overrides()
 _demo_08_contract_warnings()
 _demo_contract_violations_bad_good_model()
 _demo_12_distribution_ensemble()
+_demo_categorical_conditioning()
 _demo_categorical_sampling_warning()
 _demo_14_15_end_to_end()
 _demo_reading_results()

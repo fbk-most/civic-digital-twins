@@ -372,8 +372,8 @@ def test_conditional_categorical_effective_outcomes_no_override():
     assert scenario.effective_outcomes(weather) is None
 
 
-def test_conditional_categorical_rejects_dict_override():
-    """ConditionalCategoricalIndex does not accept dict overrides (only str)."""
+def test_conditional_categorical_rejects_non_categorical_override():
+    """ConditionalCategoricalIndex accepts str, list[str] and dict[str, float] overrides only."""
     season = CategoricalIndex("season", {"summer": 0.5, "winter": 0.5})
     weather = ConditionalCategoricalIndex(
         "weather",
@@ -382,8 +382,8 @@ def test_conditional_categorical_rejects_dict_override():
         factory=lambda season: {"good": 0.8, "bad": 0.2} if season == "summer" else {"good": 0.3, "bad": 0.7},
     )
     model = _make_model(season, weather)
-    with pytest.raises(TypeError, match="str"):
-        Scenario(model, overrides={weather: {"good": 0.5, "bad": 0.5}})
+    with pytest.raises(TypeError, match=r"must be a str .*, list\[str\] .* or dict\[str, float\]"):
+        Scenario(model, overrides={weather: 0.5})
 
 
 def test_conditional_distribution_index_rejects_all_overrides():

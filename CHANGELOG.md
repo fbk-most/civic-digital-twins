@@ -115,6 +115,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `CrossProductEnsemble` samples instead of enumerating, naming it, its
   number of outcomes and the limit. Filter it with
   `warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)`.
+- A `ConditionalCategoricalIndex` accepts `list[str]` overrides (a set of
+  allowed outcomes) and `dict[str, float]` overrides (new probabilities, the
+  same under every outcome of its parents), like a `CategoricalIndex`.
 
 ### Changed
 
@@ -224,6 +227,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each categorical separately: those with more than `n` outcomes are sampled
   (`n` draws), each with a `CategoricalSamplingWarning`, the others are still
   enumerated; a value below 1 raises `ValueError`.
+- **Breaking:** a `str` or `list[str]` override of a categorical is evidence:
+  the scenario's distribution is the model's conditioned on it, and every
+  categorical is updated by Bayes' rule. Fixing or restricting a
+  `ConditionalCategoricalIndex` changes the probabilities of its ancestors:
+  with `P(rainy | july) = 0.3` and `P(rainy | august) = 0.2`, fixing the
+  weather to `"rainy"` gives `P(july) = 0.6` instead of the prior 0.5. A
+  `dict[str, float]` override is a model change, applied before
+  conditioning. Overrides of categoricals without parents behave as before.
+- **Breaking:** a `list[str]` override that repeats an outcome raises
+  `ValueError`.
+- **Breaking:** `DistributionEnsemble` and `PartitionedEnsemble` raise
+  `ValueError` when the scenario fixes a `ConditionalCategoricalIndex` whose
+  parent they sample: they sample each index independently and cannot
+  condition the parent on it. Use `CrossProductEnsemble`, or make the parent
+  a parameter axis.
+- `CrossProductEnsemble` enumerates a categorical fixed to one outcome, so it
+  appears in `assignments()`. A fixed categorical whose parent is a
+  parameter axis of the scenario keeps its value; if it also depends on an
+  enumerated categorical, `CrossProductEnsemble` raises `ValueError`, since
+  conditioning would need different weights for each parameter value.
 
 ### Deprecated
 
@@ -273,6 +296,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Scenario(model, overrides={x: stats.norm(loc=2.0, scale=0.1)})`. The
   `Distribution` protocol lists `rvs(size=None, random_state=None)`,
   `cdf(x)`, `mean()` and `std()`, which frozen scipy distributions satisfy.
+- Fixing a categorical in a `Scenario` broke `CrossProductEnsemble` or
+  `sample_across`: a fixed parent of a `ConditionalCategoricalIndex` raised
+  `KeyError`, `draw_batch` raised `KeyError` for a fixed parent of a
+  `ConditionalDistributionIndex`, and `sample_across` did not find fixed
+  categoricals. The ensemble enumerates them, and a parent it can neither
+  enumerate nor sample (a parameter axis) raises `ValueError` naming it.
+- `DistributionEnsemble` (including its iteration interface) and
+  `PartitionedEnsemble` sampled a `CategoricalIndex` from the model's
+  probabilities, ignoring the scenario's `dict` and `list` overrides; they
+  sample from the scenario's.
 
 ## [0.12.0] - 2026-09-23
 

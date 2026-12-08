@@ -105,12 +105,19 @@ ConstIndex / ConstTimeseries │  ✗     ✗      ✗         ✗              
 DistributionIndex            │  ✗     ✗      ✗         ✓              ✗               ✗
 ConditionalDistributionIndex │  ✗     ✗      ✗         ✗              ✗               ✗
 CategoricalIndex             │  ✗     ✓*     ✗         ✗              ✓**             ✓***
-ConditionalCategoricalIndex  │  ✗     ✓*     ✗         ✗              ✗               ✗
+ConditionalCategoricalIndex  │  ✗     ✓*     ✗         ✗              ✓**             ✓***
 
 * str must be in idx.support
 ** dict keys must be a non-empty subset of idx.support, positive probs summing to 1.0
-*** list must be a non-empty subset of idx.support; model probabilities are renormalised
+*** list must be a non-empty subset of idx.support, without repetitions
 ```
+
+A `str` or `list` override of a categorical is evidence: the scenario's
+distribution is the model's conditioned on it, the probabilities of the
+index's ancestors included. A `dict` override replaces the index's
+probabilities (for a `ConditionalCategoricalIndex`, under every outcome of
+its parents). See "Categorical overrides: conditioning, not intervention" in
+[dd-cdt-model.md](dd-cdt-model.md).
 
 `ConstIndex` and `ConstTimeseriesIndex` cannot be overridden.
 `ConditionalDistributionIndex` cannot be overridden either — the conditional
