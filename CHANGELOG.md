@@ -106,6 +106,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Element-wise operations and `where` accept scalar operands for Pyright
   as well as at run time.
 
+**Categorical ensembles**
+
+- `CrossProductEnsemble(max_categorical_size=None)` enumerates every outcome
+  of every categorical (see *Categorical ensembles* under Changed).
+- `CategoricalSamplingWarning` — a `UserWarning` subclass, exported from
+  `civic_digital_twins.dt_model`, emitted once per categorical that
+  `CrossProductEnsemble` samples instead of enumerating, naming it, its
+  number of outcomes and the limit. Filter it with
+  `warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)`.
+
 ### Changed
 
 **Axis lengths**
@@ -203,6 +213,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   lock file pins versions with Python 3.15 wheels: numpy 2.5.5, scipy
   1.18.1, pandas 3.1.2, matplotlib 3.11.2 (with contourpy 1.4.0 and
   kiwisolver 1.5.1), and Pillow 13.0.0.
+
+**Categorical ensembles**
+
+- **Breaking:** `CrossProductEnsemble`'s `max_categorical_size` defaults to
+  `None`: every categorical is enumerated, with exact branch weights, whatever
+  its number of outcomes. A categorical with more than 20 outcomes, sampled
+  by default in 0.12.0, is enumerated: the ensemble is larger and its
+  results do not depend on the seed. `max_categorical_size=n` is a limit on
+  each categorical separately: those with more than `n` outcomes are sampled
+  (`n` draws), each with a `CategoricalSamplingWarning`, the others are still
+  enumerated; a value below 1 raises `ValueError`.
 
 ### Deprecated
 

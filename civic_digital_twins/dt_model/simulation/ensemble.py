@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -914,6 +915,22 @@ class DistributionEnsemble:
 # ---------------------------------------------------------------------------
 
 
+class CategoricalSamplingWarning(UserWarning):
+    """Warns that :class:`CrossProductEnsemble` samples a categorical instead of enumerating it.
+
+    Emitted once per categorical whose support is larger than the ensemble's
+    ``max_categorical_size``. Its branch weights are then Monte Carlo
+    estimates that depend on the seed, not exact probabilities. Filter it
+    like any warning category::
+
+        import warnings
+
+        from civic_digital_twins.dt_model import CategoricalSamplingWarning
+
+        warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)
+    """
+
+
 def _topo_sort_categoricals(
     cats: list[CategoricalIndex | ConditionalCategoricalIndex],
 ) -> list[CategoricalIndex | ConditionalCategoricalIndex]:
@@ -967,17 +984,21 @@ def _topo_sort_dists(
 def _cat_samples(
     values: list[str],
     probs: list[float],
-    max_categorical_size: int,
+    max_categorical_size: int | None,
     rng: np.random.Generator | None,
 ) -> list[tuple[float, str]]:
     """Return ``(weight, value)`` pairs for one categorical iteration.
 
-    Enumerates when ``max_categorical_size >= len(values)``; Monte-Carlo samples
-    otherwise.  Probabilities are renormalised over *values* (handles subsets).
+    Enumerates when *max_categorical_size* is ``None`` or at least
+    ``len(values)``. Otherwise draws *max_categorical_size* outcomes with
+    replacement, each of weight ``1 / max_categorical_size``: an outcome drawn
+    ``k`` times has total weight ``k / max_categorical_size``, an estimate of
+    its probability. Probabilities are renormalised over *values* (handles
+    subsets).
     """
     total = sum(probs)
     norm_probs = [p / total for p in probs]
-    if max_categorical_size < len(values):
+    if max_categorical_size is not None and max_categorical_size < len(values):
         arr = np.array(values, dtype=object)
         if rng is not None:
             choices = rng.choice(arr, size=max_categorical_size, p=norm_probs)
@@ -1044,9 +1065,18 @@ class CrossProductEnsemble:
     scenario:
         Scenario whose abstract indexes are enumerated / sampled.
     max_categorical_size:
-        Maximum number of samples per categorical axis.  When the support (or
-        restricted subset) is larger than this threshold, the axis is Monte-Carlo
-        sampled *max_categorical_size* times.
+        The number of outcomes a categorical may have and still be
+        enumerated. ``None`` (the default) sets no limit: every outcome of
+        every categorical is enumerated, so branch weights are exact
+        probabilities. With an integer ``n`` (at least 1), a categorical
+        whose support (or restricted subset) has more than ``n`` outcomes is
+        sampled instead, ``n`` draws with replacement of weight ``1 / n``
+        each, and a :class:`CategoricalSamplingWarning` names it; sampled
+        branch weights are estimates that depend on *rng*. The limit applies
+        to each categorical separately, not to the ensemble's size: the
+        others are still enumerated, and a conditional categorical gets its
+        ``n`` draws under each outcome of its parents. With ``n = 3``, a
+        2-outcome season and a 5-outcome weather give 2 × 3 = 6 combinations.
     n_samples_per_combo:
         Number of independent distribution samples to draw for each categorical
         combination.  Total ensemble size is
@@ -1062,12 +1092,16 @@ class CrossProductEnsemble:
     def __init__(
         self,
         scenario: Scenario,
-        max_categorical_size: int = 20,
+        max_categorical_size: int | None = None,
         n_samples_per_combo: int = 1,
         rng: np.random.Generator | None = None,
     ) -> None:
         if not isinstance(scenario, Scenario):
             raise TypeError(f"{type(self).__name__} expects a Scenario, got {type(scenario).__name__}")
+        if max_categorical_size is not None and max_categorical_size < 1:
+            raise ValueError(
+                f"max_categorical_size must be None (enumerate every outcome) or >= 1; got {max_categorical_size}."
+            )
         if n_samples_per_combo < 1:
             raise ValueError(f"n_samples_per_combo must be >= 1; got {n_samples_per_combo}.")
 
@@ -1142,19 +1176,30 @@ class CrossProductEnsemble:
         combos: list[tuple[float, dict[int, str]]] = [(1.0, {})]
 
         for cat in categoricals:
+            if isinstance(cat, ConditionalCategoricalIndex):
+                values = cat.support
+            else:
+                values = list((scenario.effective_outcomes(cat) or cat.outcomes).keys())
             new_combos: list[tuple[float, dict[int, str]]] = []
             for w, assignments in combos:
                 if isinstance(cat, ConditionalCategoricalIndex):
                     parent_values = {p.name: assignments[id(p)] for p in cat.parents}
                     outcomes = cat.outcomes_for(**parent_values)
-                    values = cat.support
                 else:
                     outcomes = scenario.effective_outcomes(cat) or cat.outcomes
-                    values = list(outcomes.keys())
                 probs = [outcomes[v] for v in values]
                 for sub_w, val in _cat_samples(values, probs, max_categorical_size, rng):
                     new_combos.append((w * sub_w, {**assignments, id(cat): val}))
             combos = new_combos
+            if max_categorical_size is not None and len(values) > max_categorical_size:
+                warnings.warn(
+                    f"CrossProductEnsemble: categorical {cat.name!r} has {len(values)} outcomes, more than "
+                    f"max_categorical_size={max_categorical_size}; it is sampled ({max_categorical_size} draws "
+                    f"with replacement) instead of enumerated, so its branch weights are estimates that depend "
+                    f"on the seed. Pass max_categorical_size=None to enumerate every outcome.",
+                    CategoricalSamplingWarning,
+                    stacklevel=3,
+                )
 
         S = len(combos)
         S_total = S * n_samples_per_combo

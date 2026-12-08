@@ -431,6 +431,51 @@ def _demo_12_distribution_ensemble() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — CrossProductEnsemble: filtering CategoricalSamplingWarning
+# ---------------------------------------------------------------------------
+
+
+def _demo_categorical_sampling_warning() -> None:
+    """Block: a sampled categorical warns; the warning category can be filtered."""
+    import warnings
+
+    import numpy as np
+
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, CategoricalSamplingWarning, CrossProductEnsemble, Model, Scenario, define, inputs, outputs,
+    )
+
+    @define("DemoSampling")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            hour: CategoricalIndex
+
+        @outputs
+        class Outputs:
+            pass
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            return DemoModel.Outputs()
+
+    hour = CategoricalIndex("hour", {f"h{i:02d}": 1 / 24 for i in range(24)})
+    scenario = Scenario(DemoModel(inputs=DemoModel.Inputs(hour=hour)))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        CrossProductEnsemble(scenario, max_categorical_size=12, rng=np.random.default_rng(0))
+    assert [w.category for w in caught] == [CategoricalSamplingWarning]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)
+        ensemble = CrossProductEnsemble(scenario, max_categorical_size=12, rng=np.random.default_rng(0))
+    assert caught == []
+    assert len(ensemble) == 12
+
+
+# ---------------------------------------------------------------------------
 # Blocks 14 + 15: dd-cdt-model.md — Grid mode marginalize + End-to-End (1-D)
 # ---------------------------------------------------------------------------
 
@@ -583,10 +628,7 @@ def _demo_18_19_overtourism() -> None:
         overrides={CV_weather: ["good", "unsettled", "bad"]},
         parameter_axes=[PV_tourists, PV_excursionists],
     )
-    ensemble = CrossProductEnsemble(
-        scenario,
-        max_categorical_size=20,
-    )
+    ensemble = CrossProductEnsemble(scenario)
 
     # Block 19 — Grid Evaluation with CrossProductEnsemble
     tt = np.linspace(0, 50_000, 101)  # tourist presence axis
@@ -723,6 +765,7 @@ _demo_06_scenario_overrides()
 _demo_08_contract_warnings()
 _demo_contract_violations_bad_good_model()
 _demo_12_distribution_ensemble()
+_demo_categorical_sampling_warning()
 _demo_14_15_end_to_end()
 _demo_reading_results()
 _demo_17_constraint()

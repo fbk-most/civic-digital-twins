@@ -996,8 +996,7 @@ ens = PartitionedEnsemble(
 1. Discovering the scenario's abstract indexes via `scenario.abstract_indexes()`.
 2. Enumerating all combinations of `CategoricalIndex` /
    `ConditionalCategoricalIndex` values; probability weights are the product
-   of per-category outcome probabilities.  When a categorical's support
-   exceeds `max_categorical_size`, values are Monte-Carlo sampled instead.
+   of per-category outcome probabilities, exactly.
 3. Pre-sampling `n_samples_per_combo` independent values per distribution-backed
    abstract index (e.g. stochastic capacities) for each categorical combination.
    Total ensemble size is `|categorical cross-product| × n_samples_per_combo`.
@@ -1009,12 +1008,44 @@ Indexes declared as `parameter_axes` on the `Scenario` are skipped in steps
 2–3 — they are provided as PARAMETER axes at evaluation time instead.  See
 [Domain Modeling Pattern](#domain-modeling-pattern) for a worked example.
 
+`max_categorical_size` limits the number of outcomes a categorical may have
+and still be enumerated. With the default `None` there is no limit: every
+outcome of every categorical is enumerated, so the ensemble's size is the
+product of the support sizes (times `n_samples_per_combo`). With an integer
+`n`, a categorical with more than `n` outcomes is sampled instead: `n` draws
+with replacement, each of weight `1 / n`, so an outcome drawn `k` times has
+total weight `k / n`, an estimate of its probability. Sampled branch weights
+depend on `rng`, and rare outcomes may get no row.
+
+The limit applies to each categorical separately, not to the ensemble's size.
+Categoricals with at most `n` outcomes are still enumerated, and a
+conditional categorical gets its `n` draws under each outcome of its parents:
+with `n = 3`, a 2-outcome season and a 5-outcome weather give 2 × 3 = 6
+combinations. Each sampled categorical emits a `CategoricalSamplingWarning`
+naming it. When the sampling is
+intended, filter the warning like any other category:
+
+```python
+import warnings
+
+from civic_digital_twins.dt_model import CategoricalSamplingWarning
+
+warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)
+```
+
+or, for a test suite, in `pyproject.toml`:
+
+```toml
+[tool.pytest.ini_options]
+filterwarnings = ["ignore::civic_digital_twins.dt_model.CategoricalSamplingWarning"]
+```
+
 ```python
 class CrossProductEnsemble:
     def __init__(
         self,
         scenario: Scenario,
-        max_categorical_size: int = 20,
+        max_categorical_size: int | None = None,
         n_samples_per_combo: int = 1,
         rng: np.random.Generator | None = None,
     ) -> None: ...
@@ -1250,10 +1281,7 @@ scenario = Scenario(
     overrides={CV_weather: ["good", "unsettled", "bad"]},
     parameter_axes=[PV_tourists, PV_excursionists],
 )
-ensemble = CrossProductEnsemble(
-    scenario,
-    max_categorical_size=20,
-)
+ensemble = CrossProductEnsemble(scenario)
 ```
 
 ### Step 3 — Grid evaluation (PV sweep)

@@ -21,6 +21,9 @@ from civic_digital_twins.dt_model import (
 )
 from civic_digital_twins.dt_model.model.index import DistributionIndex, GenericIndex, Index
 
+# Small ensembles sample the larger context categoricals (e.g. the 7 weekdays) on purpose.
+pytestmark = pytest.mark.filterwarnings("ignore::civic_digital_twins.dt_model.CategoricalSamplingWarning")
+
 model = MolvenoModel(inputs=MolvenoModel.default_inputs())
 _pvs = [model.inputs.pv_tourists, model.inputs.pv_excursionists]
 

@@ -2,12 +2,15 @@
 
 # SPDX-License-Identifier: Apache-2.0
 
+import warnings
+
 import numpy as np
 import pytest
 from scipy import stats
 
 from civic_digital_twins.dt_model import (
     CategoricalIndex,
+    CategoricalSamplingWarning,
     ConditionalCategoricalIndex,
     ConditionalDistributionIndex,
     CrossProductEnsemble,
@@ -117,9 +120,119 @@ def test_cpe_mc_sampling_when_support_exceeds_size():
     season = CategoricalIndex("season", {"s1": 0.2, "s2": 0.2, "s3": 0.2, "s4": 0.2, "s5": 0.2})
     model = _simple_model(season)
     rng = np.random.default_rng(0)
-    ens = CrossProductEnsemble(Scenario(model), max_categorical_size=3, rng=rng)
+    with pytest.warns(CategoricalSamplingWarning):
+        ens = CrossProductEnsemble(Scenario(model), max_categorical_size=3, rng=rng)
     assert ens.size == 3
     assert pytest.approx(ens.ensemble_weights[0].sum()) == 1.0
+
+
+# ---------------------------------------------------------------------------
+# max_categorical_size: exact enumeration by default, sampling only past an explicit limit
+# ---------------------------------------------------------------------------
+
+_LARGE = {f"L{i}": (i + 1) / 325 for i in range(25)}  # 25 outcomes, P(L_i) ∝ i + 1
+
+
+def _large_categorical_model() -> tuple[Model, CategoricalIndex, Index]:
+    """25-outcome categorical c and y = i when c = L_i; the exact E[y] is 16."""
+    c = CategoricalIndex("c", _LARGE)
+    y = Index("y", sum(k * (c == f"L{k}") for k in range(25)))
+    return _simple_model(c, y), c, y
+
+
+def test_cpe_default_enumerates_a_large_categorical_exactly(recwarn):
+    """By default every outcome is enumerated with its exact probability, without a warning."""
+    model, c, y = _large_categorical_model()
+    ens = CrossProductEnsemble(Scenario(model), rng=np.random.default_rng(0))
+    assert ens.size == 25
+    weights = dict(zip(ens.assignments()[c].tolist(), ens.ensemble_weights[0]))
+    assert weights == pytest.approx(_LARGE)
+    result = Evaluation(Scenario(model)).evaluate(ensemble=ens)
+    assert float(result.expected(y).values) == pytest.approx(16.0)
+    assert len(recwarn) == 0
+
+
+@pytest.mark.parametrize("limit", [None, 25, 26])
+def test_cpe_support_within_the_limit_is_enumerated(limit, recwarn):
+    """None, a limit equal to the support or above it: enumerated, no warning."""
+    model, c, _ = _large_categorical_model()
+    ens = CrossProductEnsemble(Scenario(model), max_categorical_size=limit)
+    assert sorted(ens.assignments()[c].tolist()) == sorted(_LARGE)
+    assert len(recwarn) == 0
+
+
+def test_cpe_support_one_above_the_limit_is_sampled_and_warns():
+    """One outcome more than the limit: limit draws of weight 1/limit, and a warning naming the index."""
+    model, c, _ = _large_categorical_model()
+    with pytest.warns(CategoricalSamplingWarning, match=r"'c' has 25 outcomes, more than max_categorical_size=24") as w:
+        ens = CrossProductEnsemble(Scenario(model), max_categorical_size=24, rng=np.random.default_rng(0))
+    assert len(w) == 1
+    assert w[0].filename == __file__
+    assert ens.size == 24
+    np.testing.assert_allclose(ens.ensemble_weights[0], 1 / 24)
+    assert set(ens.assignments()[c].tolist()) <= set(_LARGE)
+
+
+def test_cpe_limit_of_one_draws_a_single_outcome():
+    """The smallest limit draws one outcome, with weight 1."""
+    model, _, _ = _large_categorical_model()
+    with pytest.warns(CategoricalSamplingWarning):
+        ens = CrossProductEnsemble(Scenario(model), max_categorical_size=1, rng=np.random.default_rng(0))
+    np.testing.assert_array_equal(ens.ensemble_weights[0], [1.0])
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_cpe_limit_below_one_raises(limit):
+    """A limit below 1 is rejected."""
+    model, _, _ = _large_categorical_model()
+    with pytest.raises(ValueError, match=r"max_categorical_size must be None .* or >= 1"):
+        CrossProductEnsemble(Scenario(model), max_categorical_size=limit)
+
+
+def test_cpe_restricted_support_within_the_limit_is_enumerated(recwarn):
+    """A list override restricting the support below the limit enumerates the restricted outcomes."""
+    model, c, _ = _large_categorical_model()
+    ens = CrossProductEnsemble(Scenario(model, overrides={c: ["L0", "L1", "L2"]}), max_categorical_size=3)
+    assert sorted(ens.assignments()[c].tolist()) == ["L0", "L1", "L2"]
+    np.testing.assert_allclose(sorted(ens.ensemble_weights[0]), [1 / 6, 2 / 6, 3 / 6])
+    assert len(recwarn) == 0
+
+
+def test_cpe_sampled_conditional_categorical_warns_once():
+    """A conditional categorical past the limit is sampled under each parent outcome, from its own probabilities.
+
+    season (2 outcomes) is within the limit of 3 and enumerated; weather (5 outcomes) is sampled: 3 draws
+    for summer from P(weather | summer), 3 for winter from P(weather | winter), each of weight 0.5 × 1/3.
+    One warning is emitted for weather, not one per season.
+    """
+    season = CategoricalIndex("season", {"summer": 0.5, "winter": 0.5})
+    support = [f"w{i}" for i in range(5)]
+    favourite = {"summer": "w0", "winter": "w4"}
+
+    def factory(season: str) -> dict[str, float]:
+        return {w: 0.96 if w == favourite[season] else 0.01 for w in support}
+
+    weather = ConditionalCategoricalIndex("weather", [season], support, factory)
+    model = _simple_model(season, weather)
+    with pytest.warns(CategoricalSamplingWarning, match=r"'weather' has 5 outcomes") as w:
+        ens = CrossProductEnsemble(Scenario(model), max_categorical_size=3, rng=np.random.default_rng(0))
+    assert len(w) == 1
+    seasons, weathers = ens.assignments()[season], ens.assignments()[weather]
+    assert sorted(seasons.tolist()) == ["summer"] * 3 + ["winter"] * 3
+    for s, fav in favourite.items():
+        drawn = weathers[seasons == s].tolist()
+        assert set(drawn) <= set(support)
+        assert drawn.count(fav) >= 2  # each season's draws follow its own probabilities (0.96 on its favourite)
+    np.testing.assert_allclose(ens.ensemble_weights[0], 0.5 / 3)
+
+
+def test_cpe_sampling_warning_can_be_filtered(recwarn):
+    """The documented filter silences the warning."""
+    model, _, _ = _large_categorical_model()
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)
+        CrossProductEnsemble(Scenario(model), max_categorical_size=5, rng=np.random.default_rng(0))
+    assert len(recwarn) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -325,8 +438,10 @@ def test_cpe_reproducible_with_rng():
     cap = DistributionIndex("cap", stats.norm, {"loc": 100.0, "scale": 10.0})
     model = _simple_model(season, cap)
     scenario = Scenario(model)
-    a1 = CrossProductEnsemble(scenario, max_categorical_size=3, rng=np.random.default_rng(7)).assignments()
-    a2 = CrossProductEnsemble(scenario, max_categorical_size=3, rng=np.random.default_rng(7)).assignments()
+    with pytest.warns(CategoricalSamplingWarning):
+        a1 = CrossProductEnsemble(scenario, max_categorical_size=3, rng=np.random.default_rng(7)).assignments()
+    with pytest.warns(CategoricalSamplingWarning):
+        a2 = CrossProductEnsemble(scenario, max_categorical_size=3, rng=np.random.default_rng(7)).assignments()
     np.testing.assert_array_equal(a1[season], a2[season])
     np.testing.assert_array_equal(a1[cap], a2[cap])
 
@@ -696,7 +811,8 @@ def test_cat_samples_no_rng_monte_carlo():
     season = CategoricalIndex("season", {"s1": 0.2, "s2": 0.2, "s3": 0.2, "s4": 0.2, "s5": 0.2})
     model = _simple_model(season)
     # rng=None means _cat_samples uses np.random.choice
-    ens = CrossProductEnsemble(Scenario(model), max_categorical_size=2, rng=None)
+    with pytest.warns(CategoricalSamplingWarning):
+        ens = CrossProductEnsemble(Scenario(model), max_categorical_size=2, rng=None)
     assert ens.assignments()[season].shape == (2,)
 
 
@@ -733,7 +849,8 @@ def test_cpe_draw_batch_categorical_stable_across_batches():
     season = CategoricalIndex("season", {"s1": 0.2, "s2": 0.2, "s3": 0.2, "s4": 0.2, "s5": 0.2})
     model = _simple_model(season)
     # max_categorical_size=3 < 5 → MC sampling of categories (not full enumeration)
-    ens = CrossProductEnsemble(Scenario(model), max_categorical_size=3, rng=np.random.default_rng(7))
+    with pytest.warns(CategoricalSamplingWarning):
+        ens = CrossProductEnsemble(Scenario(model), max_categorical_size=3, rng=np.random.default_rng(7))
 
     # Record which 3 category values were chosen at construction time.
     initial_cats = ens.assignments()[season].copy()  # shape (3,)
