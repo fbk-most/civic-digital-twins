@@ -18,9 +18,8 @@ category axis at each entity's category. ``abs`` and ``round`` shadow the built-
 imported by name; use them as ``graph.abs`` and ``graph.round``.
 
 The raw engine path (``dt_model.engine.frontend.graph``) remains available
-for engine-level work (DAG construction, backends, debugging).  (See the
-README's "Conceptual Overview" for the module-role convention behind this
-layout.)
+for engine-level work (DAG construction, backends, debugging).  (See
+``dt_model/README.md`` for the module-role convention behind this layout.)
 """
 # SPDX-License-Identifier: Apache-2.0
 

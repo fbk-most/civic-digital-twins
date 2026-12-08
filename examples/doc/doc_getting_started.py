@@ -18,6 +18,7 @@ from civic_digital_twins.dt_model import (
     inputs,
     outputs,
 )
+from civic_digital_twins.dt_model.axes import TIME_AXIS
 
 # ---------------------------------------------------------------------------
 # getting-started.md §1 — Define the model (@define + compute())
@@ -119,7 +120,9 @@ ts_model = TsModel(inputs=TsModel.Inputs())
 result = Evaluation(Scenario(ts_model)).evaluate(
     functions={
         "smooth": NumpyBackend.adapt(
-            lambda ts: np.convolve(ts, np.ones(3) / 3, mode="same")
+            lambda ts: np.apply_along_axis(np.convolve, -1, ts, np.ones(3) / 3, mode="same"),
+            input_axes=((TIME_AXIS,),),
+            output_axes=(TIME_AXIS,),
         )
     },
 )

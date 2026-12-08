@@ -50,6 +50,11 @@ building blocks for defining a digital-twin model on top of the engine:
 - **`Index`** / **`TimeseriesIndex`** — named wrappers around graph nodes.
   An index can be a constant, a distribution (sampled at evaluation time),
   or a formula.
+- **Axes** — an index's value can vary along DOMAIN axes (time, zones,
+  entities), declared with `axes=`; a `DomainAxis` may declare its length
+  and the labels of its members.  A *shape class*
+  (`class ZoneTimeIndex(Index, axes=(ZONE, TIME_AXIS))`) fixes the axes
+  once, and contracts check fields by axes.
 - **`Model`** — a typed computation unit.  Use the `@define` decorator to
   declare a `Model` subclass via a `compute()` method; `@inputs`, `@outputs`,
   and `@expose` decorators mark the contractual interface.  Sub-models are
@@ -97,13 +102,15 @@ model against one or more scenarios:
 
 - **`Scenario`** — wraps a model with optional value overrides and parameter
   axes; the canonical first argument to `Evaluation` and all ensemble classes.
-- **`Evaluation`** — evaluates a model over a sequence of *weighted
+- **`Evaluation`** — evaluates a model over an ensemble of *weighted
   scenarios*, each of which maps every abstract index to a concrete value,
   and returns an `EvaluationResult`.
-- **`Ensemble`** / **`WeightedScenario`** — a protocol and type alias that
-  define the scenario contract consumed by `Evaluation`; concrete
-  implementations (`DistributionEnsemble`, `CrossProductEnsemble`, …) draw
-  or enumerate scenarios.
+- **Ensembles** — `DistributionEnsemble`, `PartitionedEnsemble` and
+  `CrossProductEnsemble` draw or enumerate the scenarios; they implement
+  the `AxisEnsemble` protocol that `Evaluation` consumes.
+- **`EvaluationResult`** — reads the results as labelled arrays:
+  `expected(index)` (the expected value), `samples(index)` (each sample),
+  and `probabilities(by=...)` (the probabilities of categorical outcomes).
 
 See [docs/design/dd-cdt-simulation.md](docs/design/dd-cdt-simulation.md) for
 the full reference: `Scenario`, ensembles, `Evaluation`, `EvaluationResult`,

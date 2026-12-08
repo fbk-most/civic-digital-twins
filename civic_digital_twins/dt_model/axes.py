@@ -1,10 +1,18 @@
-"""Axis identity: role constants, the Axis class, and axis set operations.
+"""Axes: roles, the Axis and DomainAxis classes, domain types, and axis operations.
+
+An axis is identified by its name and role (``DOMAIN``, ``PARAMETER``,
+``ENSEMBLE``). A ``DomainAxis`` also carries a domain type (``SetType``,
+``SequenceType``, ``TimeType``, ``SpaceType``), which gates the per-axis
+operators and may declare the axis's ``length`` and, for a ``SetType``, its
+``labels``. Same-name axes merge by refinement (``refine_axis``);
+``replaced_axis`` gives the axis a value carries after moving between axes;
+``union_axes`` and ``filter_by_role`` combine and select axis tuples.
 
 This module is the canonical home for the axis vocabulary shared by all
 layers (engine, model, simulation).  Always import axis types and utilities
 from here; user code can equivalently use the re-exports in the top-level
-``civic_digital_twins.dt_model`` package.  (See the README's "Conceptual
-Overview" for the module-role convention behind this layout.)
+``civic_digital_twins.dt_model`` package.  (See ``dt_model/README.md`` for
+the module-role convention behind this layout.)
 """
 
 # SPDX-License-Identifier: Apache-2.0

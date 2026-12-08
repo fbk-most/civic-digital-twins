@@ -9,6 +9,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrading from 0.12.0
+
+The breaking changes, by what they affect; each is described under Changed.
+
+- **Reductions and per-axis operators** over a value constant along the axis
+  (a constant, or a value added with `.broadcast()`) range over the axis's
+  full length: the sum of a constant 10 over an axis of length 4 is 40
+  (*Axis lengths*).
+- **Axes without a length** raise at evaluation: declare `length=` or
+  `labels=` on an axis reached only through `.broadcast()` or a function's
+  output axes (*Axis lengths*).
+- **Array values** need `axes=` with one axis per dimension, and a size of 1
+  or the axis's length along each (*Axis lengths*).
+- **Same-name axes with different types** merge by refinement or raise;
+  contract fields reject values whose axes are less specifically typed than
+  the field's (*Same-name axes*).
+- **Functions declaring `input_axes`/`output_axes`** receive and return
+  their declared axes last, in the declared order, and address them from the
+  end (`axis=-1`); their results are checked (*Function axis signatures*).
+- **Shape classes given an explicit `axes=`** must list the class's axes
+  (*Shape classes*).
+- **`CrossProductEnsemble`** enumerates every categorical by default; `str`
+  and `list[str]` overrides of a categorical condition its ancestors;
+  `DistributionEnsemble` and `PartitionedEnsemble` raise when the scenario
+  fixes a categorical whose parent they sample (*Categorical ensembles*).
+
+The APIs replaced in this release keep working with a `DeprecationWarning`
+(see Deprecated); Python 3.12 emits a `FutureWarning`.
+
 ### Added
 
 **Axis lengths**
@@ -32,6 +61,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   give NaN with NumPy's warning; `min`, `max` and `quantile` raise
   `ValueError` naming the node and the axis; shape-preserving operators give
   an empty result.
+
+**Shape classes**
+
+- An `Index` subclass fixes its axes with the `axes=` class keyword, and
+  its variants inherit them:
+  `class ZoneTimeIndex(Index, axes=(ZONE, TIME_AXIS)): ...`,
+  `class ConstZoneTimeIndex(ConstIndex, ZoneTimeIndex): ...`,
+  `class DistributionZoneTimeIndex(DistributionIndex, ZoneTimeIndex): ...`.
+  Instances take the class's axes when `axes=` is not passed (a
+  `DistributionIndex` variant still takes `shape=`). Pyright accepts each
+  variant in a field annotated with the shape class, which the run-time
+  contract check verifies by axes, as for `TimeseriesIndex`.
+- `Annotated[Index, Axes(...)]` declares a field's axes inline, checked like
+  a shape-class field, also as the element type of a `list[...]` or
+  `dict[str, ...]` field. `Annotated[ConstIndex, Axes(...)]` and
+  `Annotated[DistributionIndex, Axes(...)]` also fix the kind of index.
+  `Axes` is exported from `civic_digital_twins.dt_model`.
+
+**Result readers**
+
+- `EvaluationResult.expected(index, axes=None)` — the expected value over
+  the ensemble, as a `LabeledArray` over the PARAMETER axes and the DOMAIN
+  axes `index` carries. `EvaluationResult.samples(index, axes=None)` — the
+  ensemble's samples, as a `LabeledArray` that also keeps the ENSEMBLE axes;
+  their weights are `factorized_weights`. Both return every axis at the
+  evaluation's full size (a value constant along an axis is repeated along
+  it, a deterministic index along the ENSEMBLE axes), as a read-only view.
+  `axes=` gives the result's axes in the order wanted, by object or by name.
+- `LabeledArray`: `.axes` (the `Axis` objects) and `.sizes`; `.isel()`
+  selects by position (Python or NumPy integers, slices); `.sel()` selects by
+  label or by a list of labels (kept in the given order; lists on several
+  axes cross); `.transpose(*axes)` changes the order of the axes, across
+  roles; `.labels` gives the labels of the labelled axes, which `.to_xarray()`
+  passes as coordinates. The constructor accepts an `AxisLayout` or any
+  `(axis, size)` pairs; `.layout` is available while the axes are grouped by
+  role.
+
+**Categorical ensembles**
+
+- `CategoricalSamplingWarning` — a `UserWarning` subclass, exported from
+  `civic_digital_twins.dt_model`, emitted once per categorical that
+  `CrossProductEnsemble` samples instead of enumerating, naming it, its
+  number of outcomes and the limit. Filter it with
+  `warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)`.
+- A `ConditionalCategoricalIndex` accepts `list[str]` overrides (a set of
+  allowed outcomes) and `dict[str, float]` overrides (new probabilities, the
+  same under every outcome of its parents), like a `CategoricalIndex`.
+- `EvaluationResult.probabilities(by=...)` and `EvaluationResult.expected(idx, by=...)`
+  read a result by categorical outcome: the joint probabilities of the
+  outcomes of the categoricals in `by`, and the expected value of `idx` given
+  them, with the weights renormalised and the other categoricals
+  marginalised. Each categorical gives a DOMAIN axis named after it and
+  labelled with its support (`.sel(weather="rainy")`). An outcome without
+  samples has probability 0 and expected value NaN. Exact for
+  `CrossProductEnsemble`, estimates for sampling ensembles.
 
 **Moving a value between axes**
 
@@ -57,46 +141,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the table's axes with `axis` replaced by the axes of the codes. On an axis
   with labels the codes are labels, otherwise integer positions; unknown
   labels and positions outside the axis raise `ValueError`, when `take` is
-  called for constant codes and when evaluated otherwise. It replaces the
-  one-hot pattern (an extra category axis multiplied by the table and
-  summed). The graph node is `graph.take`; the NumPy backend evaluates it
-  with `np.take_along_axis` (`kernels.take`).
-
-**Result readers**
-
-- `EvaluationResult.expected(index, axes=None)` — the expected value over
-  the ensemble, as a `LabeledArray` over the PARAMETER axes and the DOMAIN
-  axes `index` carries. `EvaluationResult.samples(index, axes=None)` — the
-  ensemble's samples, as a `LabeledArray` that also keeps the ENSEMBLE axes;
-  their weights are `factorized_weights`. Both return every axis at the
-  evaluation's full size (a value constant along an axis is repeated along
-  it, a deterministic index along the ENSEMBLE axes), as a read-only view.
-  `axes=` gives the result's axes in the order wanted, by object or by name.
-- `LabeledArray`: `.axes` (the `Axis` objects) and `.sizes`; `.isel()`
-  selects by position (Python or NumPy integers, slices); `.sel()` selects by
-  label or by a list of labels (kept in the given order; lists on several
-  axes cross); `.transpose(*axes)` changes the order of the axes, across
-  roles; `.labels` gives the labels of the labelled axes, which `.to_xarray()`
-  passes as coordinates. The constructor accepts an `AxisLayout` or any
-  `(axis, size)` pairs; `.layout` is available while the axes are grouped by
-  role.
-
-**Shape classes**
-
-- An `Index` subclass fixes its axes with the `axes=` class keyword, and
-  its variants inherit them:
-  `class ZoneTimeIndex(Index, axes=(ZONE, TIME_AXIS)): ...`,
-  `class ConstZoneTimeIndex(ConstIndex, ZoneTimeIndex): ...`,
-  `class DistributionZoneTimeIndex(DistributionIndex, ZoneTimeIndex): ...`.
-  Instances take the class's axes when `axes=` is not passed (a
-  `DistributionIndex` variant still takes `shape=`). Pyright accepts each
-  variant in a field annotated with the shape class, which the run-time
-  contract check verifies by axes, as for `TimeseriesIndex`.
-- `Annotated[Index, Axes(...)]` declares a field's axes inline, checked like
-  a shape-class field, also as the element type of a `list[...]` or
-  `dict[str, ...]` field. `Annotated[ConstIndex, Axes(...)]` and
-  `Annotated[DistributionIndex, Axes(...)]` also fix the kind of index.
-  `Axes` is exported from `civic_digital_twins.dt_model`.
+  called for constant codes and when evaluated otherwise. The graph node is
+  `graph.take`; the NumPy backend evaluates it with `np.take_along_axis`
+  (`kernels.take`).
 
 **Other additions**
 
@@ -107,7 +154,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluation's lengths, the generated code expands operands as the executor
   does (`kernels.expand_to_extent`), so `DTMODEL_ENGINE_FLAGS=trace` output
   replays to the printed values.
-- `graph.FunctionSignature`, `function_call.signature` and
+- `engine.frontend.graph.FunctionSignature`, `function_call.signature` and
   `function_call.signature_of(input_axes, output_axes)` — the complete axis
   signature of a call (see *Function axis signatures* under Changed).
   `kernels.to_signature` and `kernels.from_signature` lay out a function's
@@ -120,27 +167,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `graph.minimum(graph.maximum(x, 0.0), 1.0)` clamps `x` to `[0, 1]`.
   Element-wise operations and `where` accept scalar operands for Pyright
   as well as at run time.
-
-**Categorical ensembles**
-
-- `CrossProductEnsemble(max_categorical_size=None)` enumerates every outcome
-  of every categorical (see *Categorical ensembles* under Changed).
-- `CategoricalSamplingWarning` — a `UserWarning` subclass, exported from
-  `civic_digital_twins.dt_model`, emitted once per categorical that
-  `CrossProductEnsemble` samples instead of enumerating, naming it, its
-  number of outcomes and the limit. Filter it with
-  `warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)`.
-- A `ConditionalCategoricalIndex` accepts `list[str]` overrides (a set of
-  allowed outcomes) and `dict[str, float]` overrides (new probabilities, the
-  same under every outcome of its parents), like a `CategoricalIndex`.
-- `EvaluationResult.probabilities(by=...)` and `EvaluationResult.expected(idx, by=...)`
-  read a result by categorical outcome: the joint probabilities of the
-  outcomes of the categoricals in `by`, and the expected value of `idx` given
-  them, with the weights renormalised and the other categoricals
-  marginalised. Each categorical gives a DOMAIN axis named after it and
-  labelled with its support (`.sel(weather="rainy")`). An outcome without
-  samples has probability 0 and expected value NaN. Exact for
-  `CrossProductEnsemble`, estimates for sampling ensembles.
 
 ### Changed
 
@@ -213,8 +239,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   layout. Dimensions before the DOMAIN axes that do not broadcast to the
   arguments', or a size other than 1 or the axis's length (or other than 1
   along an axis the call does not carry), raise `InvalidFunctionResult`
-  naming the function and the axis. `InvalidFunctionResult` is a
-  `ValueError`.
+  naming the function and the axis. `InvalidFunctionResult`
+  (`engine.numpybackend.executor`) is a `ValueError`.
 
 **Shape classes**
 
@@ -232,13 +258,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EvaluationResult.layout_of(index)` describes the `LabeledArray` returned
   by `expected(index)`, each axis at the evaluation's full size.
 - `LabeledArray`'s `repr` shows the axis names as `axes=`.
-
-**Python versions**
-
-- Python 3.15 is supported and tested, alongside 3.12, 3.13 and 3.14. The
-  lock file pins versions with Python 3.15 wheels: numpy 2.5.5, scipy
-  1.18.1, pandas 3.1.2, matplotlib 3.11.2 (with contourpy 1.4.0 and
-  kiwisolver 1.5.1), and Pillow 13.0.0.
 
 **Categorical ensembles**
 
@@ -271,6 +290,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   enumerated categorical, `CrossProductEnsemble` raises `ValueError`, since
   conditioning would need different weights for each parameter value.
 
+**Python versions**
+
+- Python 3.15 is supported and tested, alongside 3.12, 3.13 and 3.14. The
+  lock file pins versions with Python 3.15 wheels: numpy 2.5.5, scipy
+  1.18.1, pandas 3.1.2, matplotlib 3.11.2 (with contourpy 1.4.0 and
+  kiwisolver 1.5.1), and Pillow 13.0.0.
+
 ### Deprecated
 
 - Python 3.12 — importing `civic_digital_twins` on Python 3.12 emits a
@@ -279,12 +305,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `named_shape(prefix, axes)` — declare the shape classes directly (see
   *Shape classes* under Added), which Pyright can check. Emits
   `DeprecationWarning` and will be removed in a future milestone.
-
 - `EvaluationResult.expected_value(index)` — use `expected(index).values`
   instead.  `expected_value()` returns the array at the size it is stored, so
   `expected(index).values` can be larger along the axes a value is constant
-  on (e.g. `(24, 3)` instead of `(1, 3)`).  `expected_value()` now emits
-  `DeprecationWarning` and will be removed in a future milestone.
+  on (e.g. `(24, 3)` instead of `(1, 3)`).  Emits `DeprecationWarning` and will be removed in a future milestone.
 - `EvaluationResult.labeled(index)` — use `expected(index)` instead.  Emits
   `DeprecationWarning` and will be removed in a future milestone.
 - `LabeledArray.dims` — use `LabeledArray.axes` instead (`[ax.name for ax in

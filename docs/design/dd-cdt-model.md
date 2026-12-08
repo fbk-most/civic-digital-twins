@@ -5,7 +5,7 @@
 |              | Document data                                  |
 |--------------| ---------------------------------------------- |
 | Author       | [@pistore](https://github.com/pistore)         |
-| Last-Updated | 2026-09-23                                     |
+| Last-Updated | 2026-12-08                                     |
 | Status       | Draft                                          |
 | Approved-By  | N/A                                            |
 
@@ -180,6 +180,17 @@ Passing another `Index` (or one of its subclasses, e.g. `ConstIndex`) as
 are equivalent. Passing a differently-shaped `GenericIndex` sibling
 instead — e.g. a `TimeseriesIndex`, whose values don't share `Index`'s
 scalar shape — raises `TypeError`.
+
+Formulas combine indexes with Python's arithmetic, comparison and logical
+operators, and with the element-wise helpers of the public `graph` module
+(`from civic_digital_twins.dt_model import graph`), which take indexes,
+graph nodes or scalars and mirror their NumPy namesakes: `maximum`,
+`minimum`, `exp`, `log`, `sqrt`, `abs`, `sign`, `floor`, `ceil`, `round`,
+`logical_and`, `logical_or`, `logical_xor`, `logical_not`. `where` and
+`piecewise` select between values, `take` looks up a table (§ [Looking up a
+table at each entity's category](#looking-up-a-table-at-each-entitys-category)),
+and `function_call` calls a user-defined function. `graph.abs` and
+`graph.round` shadow the built-ins if imported by name.
 
 `DistributionIndex(name, distribution, params)` accepts any callable that
 returns a `Distribution`-conformant object (e.g. any `scipy.stats`
@@ -481,6 +492,32 @@ contract checks a value it cannot modify, so a value over a plain
 `Axis("time", DOMAIN)` does not satisfy a `TimeseriesIndex` field. A value
 more specific than the contract is accepted.
 
+### Inferred axes and `AxesInferenceWarning`
+
+A formula's axes are inferred from its operands: the union of the axes they
+carry. `Index(name, formula, axes=...)` checks the inference instead of
+declaring it, and raises `ValueError` if the two differ.
+
+When an index is created from a formula without `axes=`, every node of the
+formula is checked, and `AxesInferenceWarning` (a `UserWarning`) is emitted
+if one of them looks unintended:
+
+- an outer product — operands over different axes combined into a result
+  broader than any of them, such as `demand * weight` with `demand` over
+  `time` and `weight` over `zone`, giving `(time, zone)`. This includes an
+  outer product that a reduction removes again: `(x * w).sum(axis=ZONE)`
+  with `w` declared over `district` by mistake gives `(district,)`, which
+  only the outer product reveals;
+- a `function_call` without declared `output_axes`, whose inferred axes are
+  the union of its arguments' and over-estimate whenever the function
+  reduces an axis.
+
+The nodes of other formula-backed indexes are not checked again. Combining
+operands over the same axes, or with a scalar, does not warn. For an
+intended outer product, declare `axes=` on the index: the declaration is
+checked, and states the intent. The warning can also be filtered with
+`warnings.filterwarnings("ignore", category=AxesInferenceWarning)`.
+
 ### Moving a value between axes
 
 `.replace_axis(old, new)` returns the same value carried by another DOMAIN
@@ -781,8 +818,8 @@ index kind:
 
 | Index kind | Accepted override |
 | --- | --- |
-| `Index` | `float` |
-| `TimeseriesIndex` | 1-D `np.ndarray` |
+| `Index` without `axes=` | `float` |
+| `Index` with `axes=`, `TimeseriesIndex` | `np.ndarray` with one dimension per declared axis, in declaration order; along each, size 1 or the axis's declared length |
 | `DistributionIndex` | `Distribution` |
 | `CategoricalIndex` | `str` (one outcome), `list[str]` (a set of outcomes), or `dict[str, float]` (new probabilities, keys a subset of the support) |
 | `ConditionalCategoricalIndex` | `str` (one outcome), `list[str]` (a set of outcomes), or `dict[str, float]` (new probabilities, the same for every outcome of the parents) |
@@ -1257,7 +1294,8 @@ print([ax.name for ax in samples.axes])  # ['_ensemble', 'time', 'zone']
 
 - `axes=` gives the result's axes in the order wanted (axis objects or
   names), all of them, each once; without it, the result follows the
-  evaluation's layout, where DOMAIN axes are sorted by name.
+  evaluation's layout, whose order of the DOMAIN axes is not part of the
+  API: pass `axes=` whenever the code depends on the order.
 - `.isel(axis=position)` selects by position (an integer, including NumPy
   integers such as `np.argmax`'s, or a slice); `.sel(axis=label)` by label,
   on axes whose type declares labels, or a list of labels to keep several
@@ -1535,10 +1573,15 @@ evaluated.
 **Concrete index**: an `Index` whose `value` is a scalar constant or a
 `graph.Node` formula; it can be evaluated without external input.
 
+**Axis**: a named dimension with a role: DOMAIN (the dimensions of the
+modelled world: time, zones, entities), PARAMETER (a grid sweep, see *Grid
+mode*) or ENSEMBLE (the ensemble's samples).  Two axes are the same axis
+when name and role match.  See [Axes](#axes).
+
 **AxisEnsemble**: the canonical batched ensemble protocol.  Exposes named
 ENSEMBLE `Axis` objects, per-axis weight vectors, and a batched
-`assignments()` mapping.  `DistributionEnsemble` and `PartitionedEnsemble`
-implement this protocol.
+`assignments()` mapping.  `DistributionEnsemble`, `PartitionedEnsemble`
+and `CrossProductEnsemble` implement this protocol.
 
 **AxisLayout**: maps each semantic `Axis` to its numpy dimension position
 and size in a result array, enforcing the canonical
@@ -1546,6 +1589,11 @@ and size in a result array, enforcing the canonical
 `EvaluationResult.layout`; the single source of truth for axis layout
 consumed by `Evaluation`, `EvaluationHandle`'s merge logic, and
 `ModelEvaluator` resume serialization.
+
+**DomainAxis**: a DOMAIN `Axis` carrying a domain type (`SetType`,
+`SequenceType`, `TimeType`, `SpaceType`), which gates the per-axis
+operators and may declare the axis's length and, for a `SetType`, the
+labels of its members.  See [Axes](#axes).
 
 **Ensemble**: a structural `Protocol` for iterables that yield
 `WeightedScenario` tuples.  Used as a common type for ensemble
@@ -1572,6 +1620,11 @@ instances passed in from outside).
 **Instantiated model**: a model in which `is_instantiated()` returns
 `True` — all indexes are concrete.
 
+**LabeledArray**: the array returned by `EvaluationResult.expected()`,
+`samples()` and `probabilities()`, carrying its `Axis` objects: selection
+by position (`isel`) or by label (`sel`), `transpose`, and conversion with
+`to_xarray()`.  See [Reading results](#reading-results).
+
 **Marginalize**: contract all ENSEMBLE axes by computing the weighted
 average over each ENSEMBLE dimension using the factorized per-axis weights.
 Result shape is `(*PARAMETER, *DOMAIN)`.
@@ -1579,7 +1632,9 @@ Result shape is `(*PARAMETER, *DOMAIN)`.
 **ModelVariant**: a transparent proxy that selects among pre-constructed
 `Model` instances sharing the same I/O contract (`Inputs` / `Outputs`
 field names).  The active instance is chosen by a plain string
-`selector` at construction time.
+`selector` at construction time, or at evaluation time by a
+`CategoricalIndex` or graph node (runtime dispatch).  See
+[ModelVariant](#modelvariant).
 
 **Outputs**: inner `@dataclass` on a `Model` subclass that declares the
 model's contractual outputs — the indexes that downstream models or the
@@ -1594,6 +1649,11 @@ ensemble class and to `Evaluation`.  See [Scenario](#scenario).
 (`CategoricalIndex`, `ConditionalDistributionIndex`, etc.) to add domain
 semantics without modifying the core library.  See
 [Domain Modeling Pattern](#domain-modeling-pattern).
+
+**Shape class**: an `Index` subclass declared with the `axes=` class
+keyword, e.g. `class ZoneTimeIndex(Index, axes=(ZONE, TIME_AXIS))`; its
+instances and variants carry those axes, and contract fields annotated with
+it are checked by axes.  See [Shape classes](#shape-classes).
 
 **WeightedScenario**: `tuple[float, dict[GenericIndex, Any]]` — a
 probability weight paired with an assignment dict.  Used by the `Ensemble`

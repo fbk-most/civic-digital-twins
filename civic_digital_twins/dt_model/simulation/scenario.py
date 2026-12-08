@@ -67,7 +67,7 @@ class Scenario:
         Index type                    │ float  str  ndarray  Distribution  dict[str,float]  list[str]
         ────────────────────────────-─┼──────────────────────────────────────────────────────────────
         Index (no axes=)              │  ✓     ✗      ✗         ✗              ✗               ✗
-        Index(axes=(...)) / Timeseries│  ✗     ✗      ✓(n-D)†   ✗              ✗               ✗
+        Index(axes=(...)) / Timeseries│  ✗     ✗      ✓†        ✗              ✗               ✗
         ConstIndex / ConstTimeseries  │  ✗     ✗      ✗         ✗              ✗               ✗
         DistributionIndex             │  ✗     ✗      ✗         ✓              ✗               ✗
         ConditionalDistributionIndex  │  ✗     ✗      ✗         ✗              ✗               ✗

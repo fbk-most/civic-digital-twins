@@ -5,7 +5,7 @@
 |              | Document data                                  |
 |--------------| ---------------------------------------------- |
 | Author       | [@pistore](https://github.com/pistore)         |
-| Last-Updated | 2026-09-16                                     |
+| Last-Updated | 2026-12-08                                     |
 | Status       | Draft                                          |
 | Approved-By  | N/A                                            |
 
@@ -99,14 +99,17 @@ Override compatibility depends on index kind:
 ```text
 Index type                   │ float  str  ndarray  Distribution  dict[str,float]  list[str]
 ─────────────────────────────┼──────────────────────────────────────────────────────────────
-Index                        │  ✓     ✗      ✗         ✗              ✗               ✗
-TimeseriesIndex              │  ✗     ✗      ✓(1-D)    ✗              ✗               ✗
+Index (no axes=)             │  ✓     ✗      ✗         ✗              ✗               ✗
+Index(axes=...) / Timeseries │  ✗     ✗      ✓†        ✗              ✗               ✗
 ConstIndex / ConstTimeseries │  ✗     ✗      ✗         ✗              ✗               ✗
 DistributionIndex            │  ✗     ✗      ✗         ✓              ✗               ✗
 ConditionalDistributionIndex │  ✗     ✗      ✗         ✗              ✗               ✗
 CategoricalIndex             │  ✗     ✓*     ✗         ✗              ✓**             ✓***
 ConditionalCategoricalIndex  │  ✗     ✓*     ✗         ✗              ✓**             ✓***
 
+† an array with one dimension per declared axis, in declaration order
+  (1-D for a TimeseriesIndex, 2-D for an index over (zone, time)); along
+  each, size 1 or the axis's declared length
 * str must be in idx.support
 ** dict keys must be a non-empty subset of idx.support, positive probs summing to 1.0
 *** list must be a non-empty subset of idx.support, without repetitions

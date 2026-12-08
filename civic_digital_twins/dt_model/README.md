@@ -11,8 +11,10 @@ Besides the layer subpackages, this package hosts two top-level modules with
 distinct, deliberate roles:
 
 - **`dt_model.axes`** is the *canonical home* of the cross-cutting axis
-  vocabulary: `Axis`, `AxisRole`, the role constants (`DOMAIN`, `PARAMETER`,
-  `ENSEMBLE`), the `TIME_AXIS` singleton, and axis set operations.  Axes are
+  vocabulary: `Axis`, `DomainAxis`, `AxisRole`, the role constants
+  (`DOMAIN`, `PARAMETER`, `ENSEMBLE`), the domain types (`SetType`,
+  `SequenceType`, `TimeType`, `SpaceType`) with their lengths and labels,
+  the `TIME_AXIS` singleton, and axis operations.  Axes are
   shared by all three layers, so they live above them; every internal module
   imports axis symbols from here.  User code can equivalently use the
   top-level re-exports
