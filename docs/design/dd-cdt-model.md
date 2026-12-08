@@ -749,8 +749,8 @@ index kind:
 | `Index` | `float` |
 | `TimeseriesIndex` | 1-D `np.ndarray` |
 | `DistributionIndex` | `Distribution` |
-| `CategoricalIndex` | `str` (concrete pin), `dict[str, float]` (new weights, subset of support), or `list[str]` (subset of support — original model probabilities renormalised over it) |
-| `ConditionalCategoricalIndex` | `str` (concrete pin) |
+| `CategoricalIndex` | `str` (one outcome), `list[str]` (a set of outcomes), or `dict[str, float]` (new probabilities, keys a subset of the support) |
+| `ConditionalCategoricalIndex` | `str` (one outcome), `list[str]` (a set of outcomes), or `dict[str, float]` (new probabilities, the same for every outcome of the parents) |
 | `ConstIndex`, `ConstTimeseriesIndex`, `ConditionalDistributionIndex` | not overridable |
 
 Overrides are matched by object identity, not name — always pass the same
@@ -779,6 +779,65 @@ model = ParkingModel(inputs=ParkingModel.Inputs(cost=cost))
 base = Scenario(model)                               # uses the model's own value
 expensive = Scenario(model, overrides={cost: 12.0})   # what-if: cost = 12.0
 ```
+
+### Categorical overrides: conditioning, not intervention
+
+The categoricals of a model define a joint distribution, a
+`ConditionalCategoricalIndex` through its probabilities given its parents.
+Their overrides are of two kinds:
+
+- **Evidence.** A `str` is the event that the index takes that outcome, a
+  `list[str]` that it takes one of those outcomes. The scenario's
+  distribution is the model's **conditioned** on all its evidence: every
+  categorical is updated by Bayes' rule, the ancestors of the overridden
+  index included. Several events are conditioned on together, whatever their
+  order.
+- **Model changes.** A `dict[str, float]` replaces the index's probabilities
+  before any conditioning. On a `ConditionalCategoricalIndex` the same
+  probabilities apply under every outcome of its parents, so the index does
+  not depend on them.
+
+Conditioning differs from an **intervention**, which would force the outcome
+and leave the probabilities of the ancestors unchanged. With
+`P(july) = P(august) = 0.5`, `P(rainy | july) = 0.3` and
+`P(rainy | august) = 0.2`, fixing the weather to `"rainy"` gives
+`P(july | rainy) = 0.5 · 0.3 / (0.5 · 0.3 + 0.5 · 0.2) = 0.6`: rainy days are
+more often in July. An intervention would keep July at 0.5. The two coincide
+for a categorical without parents, which has no ancestors to update: fixing
+or restricting it only restricts and renormalises its own probabilities.
+
+```python
+season = CategoricalIndex("season", {"july": 0.5, "august": 0.5})
+weather = ConditionalCategoricalIndex(
+    "weather", [season], ["good", "rainy"],
+    lambda season: {"good": 0.7, "rainy": 0.3} if season == "july" else {"good": 0.8, "rainy": 0.2},
+)
+rainy = Scenario(model, overrides={weather: "rainy"})
+ensemble = CrossProductEnsemble(rainy)
+p_july = ensemble.ensemble_weights[0][ensemble.assignments()[season] == "july"].sum()   # 0.6
+```
+
+`CrossProductEnsemble` enumerates the conditioned distribution: an
+overridden categorical is enumerated over its allowed outcomes, each weighted
+by its probability given its parents (not renormalised: for evidence, their
+sum is the probability of the evidence given the parents), and normalising the weights of all combinations conditions
+them on the evidence. A categorical fixed to one outcome is enumerated with
+that outcome, so it appears in the ensemble's `assignments()` and its
+children and `sample_across` find its value.
+
+A parameter axis is not random: each of its values is evaluated separately,
+with the same ensemble weights. A categorical fixed to one outcome whose
+parent is a parameter axis keeps its value and is not enumerated: within a
+parameter slice its probability is the same for every combination, so there
+is nothing to condition. If it also depends on a categorical the ensemble
+enumerates, conditioning that categorical would need different weights for
+each parameter value, and `CrossProductEnsemble` raises a `ValueError`.
+
+`DistributionEnsemble` and `PartitionedEnsemble` sample each index
+independently, so they cannot condition one index on another. They raise a
+`ValueError` when the scenario fixes a `ConditionalCategoricalIndex` whose
+parent they sample; their `dict` and `list` overrides of a `CategoricalIndex`
+change the probabilities they sample from.
 
 ## Contract Violations
 
@@ -993,11 +1052,13 @@ ens = PartitionedEnsemble(
 `CrossProductEnsemble(scenario, max_categorical_size, n_samples_per_combo, rng)` implements
 `AxisEnsemble`.  It materialises a batched ENSEMBLE axis by:
 
-1. Discovering the scenario's abstract indexes via `scenario.abstract_indexes()`.
+1. Discovering the scenario's abstract indexes via `scenario.abstract_indexes()`,
+   plus the categoricals the scenario fixes to one outcome.
 2. Enumerating all combinations of `CategoricalIndex` /
-   `ConditionalCategoricalIndex` values; probability weights are the product
-   of per-category outcome probabilities.  When a categorical's support
-   exceeds `max_categorical_size`, values are Monte-Carlo sampled instead.
+   `ConditionalCategoricalIndex` values; a combination's weight is the
+   product of its outcomes' probabilities given their parents, normalised
+   over all combinations, which conditions them on the scenario's evidence
+   (see [Categorical overrides](#categorical-overrides-conditioning-not-intervention)).
 3. Pre-sampling `n_samples_per_combo` independent values per distribution-backed
    abstract index (e.g. stochastic capacities) for each categorical combination.
    Total ensemble size is `|categorical cross-product| × n_samples_per_combo`.
@@ -1009,12 +1070,46 @@ Indexes declared as `parameter_axes` on the `Scenario` are skipped in steps
 2–3 — they are provided as PARAMETER axes at evaluation time instead.  See
 [Domain Modeling Pattern](#domain-modeling-pattern) for a worked example.
 
+`max_categorical_size` limits the number of outcomes a categorical may have
+and still be enumerated. With the default `None` there is no limit: every
+outcome of every categorical is enumerated, so the ensemble's size is the
+product of the support sizes (times `n_samples_per_combo`). With an integer
+`n`, a categorical with more than `n` outcomes is sampled instead: `n` draws
+with replacement, each of weight `1 / n`, so an outcome drawn `k` times has
+total weight `k / n`, an estimate of its probability. With evidence on the
+categorical, the draws are from its allowed outcomes, and their weight is
+also multiplied by the probability of the evidence before normalisation.
+Sampled branch weights depend on `rng`, and rare outcomes may get no row.
+
+The limit applies to each categorical separately, not to the ensemble's size.
+Categoricals with at most `n` outcomes are still enumerated, and a
+conditional categorical gets its `n` draws under each outcome of its parents:
+with `n = 3`, a 2-outcome season and a 5-outcome weather give 2 × 3 = 6
+combinations. Each sampled categorical emits a `CategoricalSamplingWarning`
+naming it. When the sampling is
+intended, filter the warning like any other category:
+
+```python
+import warnings
+
+from civic_digital_twins.dt_model import CategoricalSamplingWarning
+
+warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)
+```
+
+or, for a test suite, in `pyproject.toml`:
+
+```toml
+[tool.pytest.ini_options]
+filterwarnings = ["ignore::civic_digital_twins.dt_model.CategoricalSamplingWarning"]
+```
+
 ```python
 class CrossProductEnsemble:
     def __init__(
         self,
         scenario: Scenario,
-        max_categorical_size: int = 20,
+        max_categorical_size: int | None = None,
         n_samples_per_combo: int = 1,
         rng: np.random.Generator | None = None,
     ) -> None: ...
@@ -1090,7 +1185,8 @@ grid.
 | API | Description |
 | --- | ----------- |
 | `result[idx]` | Raw array for `idx` as stored: canonical `(*PARAMETER, *ENSEMBLE, *DOMAIN)` layout, size 1 along the axes it does not vary on. |
-| `result.expected(idx, axes=None)` | Expected value over the ensemble, as a `LabeledArray` over PARAMETER axes and the DOMAIN axes `idx` carries, at full size (§ [Reading results](#reading-results)). |
+| `result.expected(idx, by=None, axes=None)` | Expected value over the ensemble, as a `LabeledArray` over PARAMETER axes and the DOMAIN axes `idx` carries, at full size (§ [Reading results](#reading-results)); with `by=`, given the outcomes of those categoricals (§ [Reading results by categorical outcome](#reading-results-by-categorical-outcome)). |
+| `result.probabilities(by=..., axes=None)` | Joint probabilities of the outcomes of the categoricals in `by`, as a `LabeledArray` summing to 1. |
 | `result.samples(idx, axes=None)` | The ensemble's samples, as a `LabeledArray` that also keeps the ENSEMBLE axes. |
 | `result.layout_of(idx)` | The `AxisLayout` of `result.expected(idx)`. |
 | `result.weights` | Joint weight array (outer product of per-axis weights). |
@@ -1138,6 +1234,45 @@ print([ax.name for ax in samples.axes])  # ['_ensemble', 'time', 'zone']
 
 `LabeledArray.dims` (the axis names) is deprecated in favour of `.axes`, and
 selecting by position through `.sel()` in favour of `.isel()`.
+
+### Reading results by categorical outcome
+
+`result.probabilities(by=...)` and `result.expected(idx, by=...)` read a result
+branch by branch, for the categoricals in `by` (index objects):
+
+```python
+p = result.probabilities(by=[season, weather])  # season × weather, summing to 1
+print(p.sel(season="july", weather="rainy").values)  # 0.15
+by_weather = result.expected(model.outputs.visitors, by=[weather])
+print(by_weather.sel(weather="rainy").values)  # 720.0 = E[visitors | rainy]
+```
+
+- Each categorical in `by` gives a DOMAIN axis named after it and labelled
+  with its support, so `.sel(weather="rainy")` selects an outcome. In
+  `expected`, these axes come after the PARAMETER axes and before the DOMAIN
+  axes of `idx`.
+- An entry of `expected` is the weighted average of `idx` over the samples
+  with those outcomes, with their weights renormalised: `E[idx | outcomes]`.
+  Categoricals not in `by` are marginalised with their probabilities. This
+  differs from the plain mean of the matching samples whenever their weights
+  differ, e.g. when the samples of a marginal come from branches of
+  different probability.
+- An entry of `probabilities` is the total weight of the samples with those
+  outcomes. An outcome without samples (excluded by an override, or never
+  drawn) has probability 0 and expected value NaN.
+- The values are exact for `CrossProductEnsemble`, which enumerates the
+  categoricals, and estimates for an ensemble that samples them.
+- `by` takes `CategoricalIndex` and `ConditionalCategoricalIndex` objects,
+  each once, whose names differ from each other and from the axes of `idx`.
+  A categorical swept as a parameter has no outcome per sample: select on
+  its PARAMETER axis instead.
+
+Reading a scenario's result by outcome is conditioning: with the season and
+weather of
+[Categorical overrides](#categorical-overrides-conditioning-not-intervention),
+`result.expected(visitors, by=[weather]).sel(weather="rainy")` on the full
+scenario equals `expected(visitors)` on the scenario that fixes the weather
+to `"rainy"`.
 
 ### End-to-End Example
 
@@ -1250,10 +1385,7 @@ scenario = Scenario(
     overrides={CV_weather: ["good", "unsettled", "bad"]},
     parameter_axes=[PV_tourists, PV_excursionists],
 )
-ensemble = CrossProductEnsemble(
-    scenario,
-    max_categorical_size=20,
-)
+ensemble = CrossProductEnsemble(scenario)
 ```
 
 ### Step 3 — Grid evaluation (PV sweep)

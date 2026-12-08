@@ -1,17 +1,19 @@
 """Generic model evaluation."""
 # SPDX-License-Identifier: Apache-2.0
 
+import functools
 import inspect
+import itertools
 import warnings
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 import numpy as np
 
-from ..axes import DOMAIN, PARAMETER, Axis, declared_length, filter_by_role, union_axes
+from ..axes import DOMAIN, ENSEMBLE, PARAMETER, Axis, DomainAxis, SetType, declared_length, filter_by_role, union_axes
 from ..engine.frontend import graph, linearize
 from ..engine.numpybackend import executor
-from ..model.index import GenericIndex
+from ..model.index import CategoricalIndex, ConditionalCategoricalIndex, GenericIndex
 from ..model.model import Model
 from ..model.model_variant import ModelVariant
 from .axis_layout import AxisLayout
@@ -285,7 +287,13 @@ class EvaluationResult:
         arr = np.asarray(self._state.values[index.node])
         return self._layout.contract_ensemble(arr, self._factorized_weights)
 
-    def expected(self, index: GenericIndex, *, axes: Sequence[Axis | str] | None = None) -> LabeledArray:
+    def expected(
+        self,
+        index: GenericIndex,
+        *,
+        by: Sequence[CategoricalIndex | ConditionalCategoricalIndex] | None = None,
+        axes: Sequence[Axis | str] | None = None,
+    ) -> LabeledArray:
         """Return the expected value of *index* over the ensemble, as a :class:`LabeledArray`.
 
         ENSEMBLE axes are contracted (weighted average over the ensemble's
@@ -295,10 +303,25 @@ class EvaluationResult:
         a value constant along an axis is repeated along it. ``.values`` is
         the array, a read-only view.
 
+        With *by*, the result is the expected value given the outcomes of
+        those categoricals: one DOMAIN axis per categorical, named after it
+        and labelled with its support, after the PARAMETER axes and before
+        *index*'s DOMAIN axes. Each entry is the weighted average over the
+        samples with those outcomes, its weights renormalised; categoricals
+        not in *by* are marginalised. ``expected(y, by=[c]).sel(c="b")`` is
+        ``E[y | c = b]``. An outcome without samples, or whose samples have
+        zero weight, gives NaN (:meth:`probabilities` gives 0). The values
+        are exact for an ensemble that enumerates the categoricals
+        (:class:`~simulation.ensemble.CrossProductEnsemble`), estimates for
+        one that samples them.
+
         Parameters
         ----------
         index:
             The index to read.
+        by:
+            Categoricals to condition on (index objects, each once). Without
+            it, or empty, the unconditional expected value.
         axes:
             The axes of the result, in the order wanted (axis objects or
             names); all of them, each once. Without it, the layout order.
@@ -306,12 +329,152 @@ class EvaluationResult:
         Raises
         ------
         ValueError
-            If *axes* misses, repeats or adds an axis; or if the value varies
-            along a DOMAIN axis *index* does not carry.
+            If *axes* misses, repeats or adds an axis; if the value varies
+            along a DOMAIN axis *index* does not carry; or if *by* is invalid
+            (see :meth:`probabilities`).
         """
-        arr = self._layout.drop_stray_domain(self._contract_ensemble(index), index.output_axes)
-        layout = self.layout_of(index)
-        return self._labeled(layout, arr, axes, "expected")
+        if not by:
+            arr = self._layout.drop_stray_domain(self._contract_ensemble(index), index.output_axes)
+            return self._labeled(self.layout_of(index), arr, axes, "expected")
+        by_entries, masks = self._branch_masks(by, "expected")
+        base = self.layout_of(index)
+        self._check_by_names(by_entries, list(base.entries), "expected")
+        y = self._full_rank(index, "expected")
+        weights = self._weight_array()
+        ensemble_pos = tuple(pos for _, pos in self._layout.axes_by_role(ENSEMBLE))
+        branch_values = []
+        with np.errstate(invalid="ignore", divide="ignore"):
+            for mask in masks:
+                masked = weights * mask
+                mean = np.sum(masked * y, axis=ensemble_pos) / np.sum(masked, axis=ensemble_pos)
+                mean = self._layout.drop_stray_domain(mean, index.output_axes)
+                branch_values.append(np.broadcast_to(mean, base.full_shape))
+        n_params = base.n_params
+        params = list(base.entries[:n_params])
+        domain = list(base.entries[n_params:])
+        arr = np.stack(branch_values, axis=n_params).reshape(
+            tuple(size for _, size in params)
+            + tuple(size for _, size in by_entries)
+            + tuple(size for _, size in domain)
+        )
+        return self._labeled(AxisLayout(params + by_entries + domain), arr, axes, "expected")
+
+    def probabilities(
+        self,
+        *,
+        by: Sequence[CategoricalIndex | ConditionalCategoricalIndex],
+        axes: Sequence[Axis | str] | None = None,
+    ) -> LabeledArray:
+        """Return the joint probabilities of the outcomes of the categoricals in *by*, as a :class:`LabeledArray`.
+
+        One DOMAIN axis per categorical, named after it and labelled with its
+        support; the entries sum to 1. Each is the total weight of the
+        samples with those outcomes: exact for an ensemble that enumerates
+        the categoricals (:class:`~simulation.ensemble.CrossProductEnsemble`),
+        an estimate for one that samples them. An outcome without samples
+        gives 0.
+
+        Parameters
+        ----------
+        by:
+            Categoricals (index objects, each once, at least one).
+        axes:
+            The axes of the result, in the order wanted (axis objects or
+            names); all of them, each once. Without it, the order of *by*.
+
+        Raises
+        ------
+        ValueError
+            If *by* is empty, repeats an index, contains an index that is
+            not a :class:`~model.index.CategoricalIndex` or
+            :class:`~model.index.ConditionalCategoricalIndex`, or a
+            categorical whose value varies along a PARAMETER or DOMAIN axis
+            (e.g. one swept as a parameter: select on that axis instead); or
+            if two categoricals in *by* share a name, or one is named after
+            an axis of the result.
+        """
+        if not by:
+            raise ValueError("EvaluationResult.probabilities: by= needs at least one categorical.")
+        by_entries, masks = self._branch_masks(by, "probabilities")
+        weights = self._weight_array()
+        total = float(np.sum(weights))
+        arr = np.array([float(np.sum(weights * mask)) / total for mask in masks]).reshape(
+            tuple(size for _, size in by_entries)
+        )
+        return self._labeled(AxisLayout(by_entries), arr, axes, "probabilities")
+
+    def _full_rank(self, index: GenericIndex, reader: str) -> np.ndarray:
+        """Return the stored array of *index* with one dimension per axis of the layout."""
+        try:
+            arr = np.asarray(self._state.values[index.node])
+        except KeyError:
+            raise ValueError(f"EvaluationResult.{reader}: {index.name!r} is not part of this result.") from None
+        if arr.ndim == 0:
+            arr = arr.reshape((1,) * len(self._layout.entries))
+        if not self._layout.compatible_with(arr.shape):  # pragma: no cover — the executor stores layout-shaped arrays
+            raise ValueError(
+                f"EvaluationResult.{reader}: shape {arr.shape} of {index.name!r} is incompatible with "
+                f"layout {self._layout!r}."
+            )
+        return arr
+
+    def _weight_array(self) -> np.ndarray:
+        """Return the joint ENSEMBLE weights with one dimension per axis of the layout (1 off the ENSEMBLE axes)."""
+        n = len(self._layout.entries)
+        weights = np.ones((1,) * n)
+        for ax, pos in self._layout.axes_by_role(ENSEMBLE):
+            shape = [1] * n
+            shape[pos] = -1
+            weights = weights * self._factorized_weights[ax].reshape(shape)
+        return weights
+
+    def _branch_masks(
+        self, by: Sequence[CategoricalIndex | ConditionalCategoricalIndex], reader: str
+    ) -> tuple[list[tuple[Axis, int]], list[np.ndarray]]:
+        """Return the axes of the categoricals in *by* and one sample mask per combination of their outcomes.
+
+        The masks are in the row-major order of the axes; each has one
+        dimension per axis of the layout.
+        """
+        seen: set[int] = set()
+        entries: list[tuple[Axis, int]] = []
+        per_index: list[list[np.ndarray]] = []
+        for cat in by:
+            if not isinstance(cat, CategoricalIndex | ConditionalCategoricalIndex):
+                raise ValueError(
+                    f"EvaluationResult.{reader}: by= takes categoricals (CategoricalIndex or "
+                    f"ConditionalCategoricalIndex); got {type(cat).__name__} {getattr(cat, 'name', cat)!r}."
+                )
+            if id(cat) in seen:
+                raise ValueError(f"EvaluationResult.{reader}: by= repeats {cat.name!r}.")
+            seen.add(id(cat))
+            values = self._full_rank(cat, reader)
+            for ax, pos in self._layout.axes_by_role(PARAMETER) + self._layout.axes_by_role(DOMAIN):
+                if values.shape[pos] != 1:
+                    raise ValueError(
+                        f"EvaluationResult.{reader}: {cat.name!r} varies along the {ax.role} axis {ax.name!r}, "
+                        f"so it has no outcome per sample; select on {ax.name!r} instead."
+                    )
+            support = list(cat.support)
+            entries.append((DomainAxis(cat.name, type=SetType(labels=support)), len(support)))
+            per_index.append([values == outcome for outcome in support])
+        self._check_by_names(entries, [], reader)
+        masks = [functools.reduce(np.logical_and, combo) for combo in itertools.product(*per_index)]
+        return entries, masks
+
+    def _check_by_names(
+        self, by_entries: list[tuple[Axis, int]], other_entries: list[tuple[Axis, int]], reader: str
+    ) -> None:
+        """Raise if two *by* axes share a name, or one is named after another axis of the result."""
+        names = [ax.name for ax, _ in by_entries]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(f"EvaluationResult.{reader}: by= has several categoricals named {repeated}.")
+        clashes = sorted(set(names) & {ax.name for ax, _ in other_entries})
+        if clashes:
+            raise ValueError(
+                f"EvaluationResult.{reader}: by= categoricals {clashes} are named after axes of the result."
+            )
 
     def samples(self, index: GenericIndex, *, axes: Sequence[Axis | str] | None = None) -> LabeledArray:
         """Return the samples of *index* across the ensemble, as a :class:`LabeledArray`.

@@ -431,6 +431,141 @@ def _demo_12_distribution_ensemble() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Categorical overrides: conditioning, not intervention
+# ---------------------------------------------------------------------------
+
+
+def _demo_categorical_conditioning() -> None:
+    """Block: fixing a conditional categorical conditions its parent by Bayes' rule."""
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, ConditionalCategoricalIndex, CrossProductEnsemble, Model, Scenario, define, inputs,
+        outputs,
+    )
+
+    season = CategoricalIndex("season", {"july": 0.5, "august": 0.5})
+    weather = ConditionalCategoricalIndex(
+        "weather", [season], ["good", "rainy"],
+        lambda season: {"good": 0.7, "rainy": 0.3} if season == "july" else {"good": 0.8, "rainy": 0.2},
+    )
+
+    @define("DemoConditioning")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            season: CategoricalIndex
+            weather: ConditionalCategoricalIndex
+
+        @outputs
+        class Outputs:
+            pass
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            return DemoModel.Outputs()
+
+    model = DemoModel(inputs=DemoModel.Inputs(season=season, weather=weather))
+    rainy = Scenario(model, overrides={weather: "rainy"})
+    ensemble = CrossProductEnsemble(rainy)
+    p_july = ensemble.ensemble_weights[0][ensemble.assignments()[season] == "july"].sum()   # 0.6
+    assert abs(p_july - 0.6) < 1e-12
+
+
+# ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Reading results by categorical outcome
+# ---------------------------------------------------------------------------
+
+
+def _demo_reading_by_outcome() -> None:
+    """Block: probabilities() and expected(by=) read a result branch by branch."""
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, ConditionalCategoricalIndex, CrossProductEnsemble, Evaluation, Index, Model, Scenario,
+        define, graph, inputs, outputs,
+    )
+
+    season = CategoricalIndex("season", {"july": 0.5, "august": 0.5})
+    weather = ConditionalCategoricalIndex(
+        "weather", [season], ["good", "rainy"],
+        lambda season: {"good": 0.7, "rainy": 0.3} if season == "july" else {"good": 0.8, "rainy": 0.2},
+    )
+
+    @define("DemoByOutcome")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            season: CategoricalIndex
+            weather: ConditionalCategoricalIndex
+
+        @outputs
+        class Outputs:
+            visitors: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            visitors = Index(
+                "visitors",
+                graph.where(inputs.season == "july", 1000.0, 1500.0)
+                * graph.where(inputs.weather == "good", 1.0, 0.6),
+            )
+            return DemoModel.Outputs(visitors=visitors)
+
+    model = DemoModel(inputs=DemoModel.Inputs(season=season, weather=weather))
+    scenario = Scenario(model)
+    result = Evaluation(scenario).evaluate(ensemble=CrossProductEnsemble(scenario))
+
+    p = result.probabilities(by=[season, weather])  # season × weather, summing to 1
+    print(p.sel(season="july", weather="rainy").values)  # 0.15
+    by_weather = result.expected(model.outputs.visitors, by=[weather])
+    print(by_weather.sel(weather="rainy").values)  # 720.0 = E[visitors | rainy]
+    assert abs(float(p.sel(season="july", weather="rainy").values) - 0.15) < 1e-12
+    assert abs(float(by_weather.sel(weather="rainy").values) - 720.0) < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — CrossProductEnsemble: filtering CategoricalSamplingWarning
+# ---------------------------------------------------------------------------
+
+
+def _demo_categorical_sampling_warning() -> None:
+    """Block: a sampled categorical warns; the warning category can be filtered."""
+    import warnings
+
+    import numpy as np
+
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, CategoricalSamplingWarning, CrossProductEnsemble, Model, Scenario, define, inputs, outputs,
+    )
+
+    @define("DemoSampling")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            hour: CategoricalIndex
+
+        @outputs
+        class Outputs:
+            pass
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            return DemoModel.Outputs()
+
+    hour = CategoricalIndex("hour", {f"h{i:02d}": 1 / 24 for i in range(24)})
+    scenario = Scenario(DemoModel(inputs=DemoModel.Inputs(hour=hour)))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        CrossProductEnsemble(scenario, max_categorical_size=12, rng=np.random.default_rng(0))
+    assert [w.category for w in caught] == [CategoricalSamplingWarning]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)
+        ensemble = CrossProductEnsemble(scenario, max_categorical_size=12, rng=np.random.default_rng(0))
+    assert caught == []
+    assert len(ensemble) == 12
+
+
+# ---------------------------------------------------------------------------
 # Blocks 14 + 15: dd-cdt-model.md — Grid mode marginalize + End-to-End (1-D)
 # ---------------------------------------------------------------------------
 
@@ -583,10 +718,7 @@ def _demo_18_19_overtourism() -> None:
         overrides={CV_weather: ["good", "unsettled", "bad"]},
         parameter_axes=[PV_tourists, PV_excursionists],
     )
-    ensemble = CrossProductEnsemble(
-        scenario,
-        max_categorical_size=20,
-    )
+    ensemble = CrossProductEnsemble(scenario)
 
     # Block 19 — Grid Evaluation with CrossProductEnsemble
     tt = np.linspace(0, 50_000, 101)  # tourist presence axis
@@ -723,6 +855,9 @@ _demo_06_scenario_overrides()
 _demo_08_contract_warnings()
 _demo_contract_violations_bad_good_model()
 _demo_12_distribution_ensemble()
+_demo_categorical_conditioning()
+_demo_reading_by_outcome()
+_demo_categorical_sampling_warning()
 _demo_14_15_end_to_end()
 _demo_reading_results()
 _demo_17_constraint()

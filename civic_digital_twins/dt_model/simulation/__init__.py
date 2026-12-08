@@ -5,6 +5,7 @@ from .axis_layout import AxisLayout
 from .ensemble import (
     AxisEnsemble,
     BatchDrawable,
+    CategoricalSamplingWarning,
     CrossProductEnsemble,
     DistributionEnsemble,
     Ensemble,
@@ -36,6 +37,7 @@ __all__ = [
     "AxisEnsemble",
     "AxisLayout",
     "BatchDrawable",
+    "CategoricalSamplingWarning",
     "CrossProductEnsemble",
     "DistributionEnsemble",
     "Ensemble",
