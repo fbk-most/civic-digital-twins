@@ -780,6 +780,42 @@ def _demo_replace_axis() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Axes: Looking up a table at each entity's category
+# ---------------------------------------------------------------------------
+
+
+def _demo_take() -> None:
+    """Block: take reads a table over a category axis at each tree's species."""
+    import numpy as np
+
+    from civic_digital_twins.dt_model import Evaluation, Index, Scenario, define, inputs, outputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType
+
+    SPECIES = DomainAxis("species", type=SetType(labels=("oak", "pine", "lime")))
+    TREE = DomainAxis("tree", type=SetType(length=4))
+
+    @define("Trees")
+    class Trees(Model):
+        @inputs
+        class Inputs:
+            pass
+
+        @outputs
+        class Outputs:
+            maturity: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            maturity_years = ConstIndex("maturity years", np.array([40.0, 25.0, 30.0]), axes=(SPECIES,))
+            species = ConstIndex("species", np.array(["pine", "oak", "pine", "lime"]), axes=(TREE,))
+            maturity = Index("maturity", maturity_years.take(species, axis=SPECIES), axes=(TREE,))
+            return Trees.Outputs(maturity=maturity)
+
+    model = Trees(inputs=Trees.Inputs())
+    result = Evaluation(Scenario(model)).evaluate()
+    np.testing.assert_array_equal(result.expected(model.outputs.maturity).values, [25.0, 40.0, 25.0, 30.0])
+
+
+# ---------------------------------------------------------------------------
 # Block: dd-cdt-model.md — Evaluation: Reading results
 # ---------------------------------------------------------------------------
 
@@ -849,6 +885,7 @@ _demo_02_timeseries_index()
 _demo_shape_classes()
 _demo_inline_shapes()
 _demo_replace_axis()
+_demo_take()
 _demo_05_recommended_api()
 _demo_config_routing()
 _demo_06_scenario_overrides()

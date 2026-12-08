@@ -137,6 +137,9 @@ GenericIndex  (ABC)
 - **`.replace_axis(old, new)`** / **`.replace_axes({old: new, ...})`** —
   returns a `graph.Node` with the same value, carried by other DOMAIN axes
   (§ [Moving a value between axes](#moving-a-value-between-axes)).
+- **`.take(codes, axis)`** — returns a `graph.Node` reading this index, a
+  table over a category axis, at each entity's category
+  (§ [Looking up a table at each entity's category](#looking-up-a-table-at-each-entitys-category)).
 - **Identity-based `__hash__`** — because `__eq__` is overridden to
   return a graph node (lazy evaluation), `__hash__` must be kept
   identity-based so that `GenericIndex` objects can be used as
@@ -504,6 +507,38 @@ running_load = Index("running load", running.replace_axis(lib_time, local_time),
 - An axis and its replacement have one length in an evaluation: if one of
   them declares none and no value carries it, it takes the other's; values
   along the two must agree.
+
+### Looking up a table at each entity's category
+
+`table.take(codes, axis=...)` reads a table over a category axis at each
+entity's category. Here each tree's maturity comes from its species:
+
+```python
+SPECIES = DomainAxis("species", type=SetType(labels=("oak", "pine", "lime")))
+TREE = DomainAxis("tree", type=SetType(length=4))
+
+maturity_years = ConstIndex("maturity years", np.array([40.0, 25.0, 30.0]), axes=(SPECIES,))
+species = ConstIndex("species", np.array(["pine", "oak", "pine", "lime"]), axes=(TREE,))
+maturity = Index("maturity", maturity_years.take(species, axis=SPECIES), axes=(TREE,))
+```
+
+- As `numpy.take`, the result carries the table's axes with `axis`
+  replaced by the axes of the codes: a table over `(species, time)` gives a
+  result over `(tree, time)`. Other dimensions broadcast as usual, so a
+  table that varies along the ensemble (an uncertain price per species) or
+  codes that depend on a parameter work.
+- On an axis that declares labels (`SetType(labels=...)`), the codes are
+  labels; on any other axis, integer positions from 0. Labels on an
+  unlabelled axis, or integers on a labelled one, raise `ValueError`, as do
+  unknown labels and positions outside the axis.
+- Constant codes are checked when `take` is called; codes computed by the
+  model, when they are evaluated.
+- The table must carry `axis`, a DOMAIN axis; the codes must not.
+- The same values come from a one-hot index over `(tree, species)`,
+  multiplied by the table and summed over `species`; `take` needs no one-hot
+  input and no extra axis.
+- `graph.take(table, codes, axis)` is the same operation in the `graph`
+  helpers.
 
 ## Model
 

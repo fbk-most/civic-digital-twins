@@ -13,7 +13,8 @@ Element-wise operations take nodes, indexes or scalars: ``maximum``,
 ``minimum``, ``exp``, ``log``, ``sqrt``, ``abs``, ``sign``, ``floor``,
 ``ceil``, ``round``, ``logical_and``, ``logical_or``, ``logical_xor``,
 ``logical_not`` mirror their NumPy namesakes; ``where`` and ``piecewise``
-select between values. ``abs`` and ``round`` shadow the built-ins if
+select between values. ``take(table, codes, axis)`` looks up a table over a
+category axis at each entity's category. ``abs`` and ``round`` shadow the built-ins if
 imported by name; use them as ``graph.abs`` and ``graph.round``.
 
 The raw engine path (``dt_model.engine.frontend.graph``) remains available
@@ -41,6 +42,7 @@ from .engine.frontend.graph import (
     round,
     sign,
     sqrt,
+    take,
     where,
 )
 
@@ -62,5 +64,6 @@ __all__ = [
     "round",
     "sign",
     "sqrt",
+    "take",
     "where",
 ]

@@ -24,6 +24,7 @@ from civic_digital_twins.dt_model.axes import (
     Linear,
     Nearest,
     Neumann,
+    SetType,
     TimeType,
     Wrap,
 )
@@ -55,6 +56,7 @@ def _assert_roundtrip(node: graph.Node, extra_ctx: dict[str, Any] | None = None)
         "Linear": Linear,
         "Nearest": Nearest,
         "Neumann": Neumann,
+        "SetType": SetType,
         "Wrap": Wrap,
     }
     if extra_ctx:
@@ -260,6 +262,22 @@ def test_replace_axes() -> None:
 
 
 # ---------------------------------------------------------------------------
+# take
+# ---------------------------------------------------------------------------
+
+
+def test_take() -> None:
+    """Round-trip test for take, on a labelled and on an unlabelled axis."""
+    species = DomainAxis("species", type=SetType(labels=("oak", "pine")))
+    tree, kind = Axis("tree", DOMAIN), Axis("kind", DOMAIN)
+    table = graph.constant(1.0, name="table").broadcast(species, kind)
+    codes = graph.placeholder("codes").broadcast(tree)
+    deps = _ctx(table, codes)
+    _assert_roundtrip(graph.take(table, codes, species), deps)
+    _assert_roundtrip(graph.take(table, codes, kind, name="by kind"), deps)
+
+
+# ---------------------------------------------------------------------------
 # function_call
 # ---------------------------------------------------------------------------
 
@@ -340,6 +358,7 @@ _TESTED_TYPES: frozenset[type] = frozenset(
         graph.laplacian,
         graph.broadcast_to,
         graph.replace_axes,
+        graph.take,
         graph.function_call,
     }
 )

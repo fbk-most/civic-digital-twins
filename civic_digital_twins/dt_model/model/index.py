@@ -518,6 +518,26 @@ class GenericIndex(ABC):
         """
         return self.node.replace_axes(mapping)
 
+    def take(self, codes: "GenericIndex | graph.Node | graph.Scalar", axis: Axis) -> graph.Node:
+        """Return a graph node looking up this index's value along *axis* at the positions *codes* name.
+
+        This index is a table over a category axis; *codes* gives each
+        entity's category. The result carries this index's axes with *axis*
+        replaced by the axes of *codes*::
+
+            SPECIES = DomainAxis("species", type=SetType(labels=("oak", "pine")))
+            maturity_years = ConstIndex("maturity years", np.array([40.0, 25.0]), axes=(SPECIES,))
+            species = ConstIndex("species", np.array(["oak", "pine", "oak"]), axes=(TREE,))
+            maturity = Index("maturity", maturity_years.take(species, axis=SPECIES), axes=(TREE,))
+
+        On an axis that declares labels, the codes are labels; on any other
+        axis, integer positions from 0. Constant codes are checked here,
+        others when evaluated.
+
+        See :class:`~..engine.frontend.graph.take`.
+        """
+        return self.node.take(codes, axis)
+
     # ------------------------------------------------------------------
     # Reduction and per-axis operators
     # ------------------------------------------------------------------
