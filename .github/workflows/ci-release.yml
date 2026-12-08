@@ -9,9 +9,9 @@
 #
 # Job dependency graph:
 #
-#   version-check ──┬── test (3.12 / 3.13 / 3.14) ──┬── doc-examples
-#                   │                               ├── domain-examples
-#                   │                               └── build-check
+#   version-check ──┬── test (3.12 / 3.13 / 3.14 / 3.15) ──┬── doc-examples
+#                   │                                      ├── domain-examples
+#                   │                                      └── build-check
 #                   ├── spdx-check
 #                   └── dependency-audit
 
@@ -52,7 +52,7 @@ jobs:
 
     strategy:
       matrix:
-        python_version: ["3.12", "3.13", "3.14"]
+        python_version: ["3.12", "3.13", "3.14", "3.15"]
 
     steps:
       - uses: actions/checkout@v7

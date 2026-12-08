@@ -197,8 +197,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by `expected(index)`, each axis at the evaluation's full size.
 - `LabeledArray`'s `repr` shows the axis names as `axes=`.
 
+**Python versions**
+
+- Python 3.15 is supported and tested, alongside 3.12, 3.13 and 3.14. The
+  lock file pins versions with Python 3.15 wheels: numpy 2.5.5, scipy
+  1.18.1, pandas 3.1.2, matplotlib 3.11.2 (with contourpy 1.4.0 and
+  kiwisolver 1.5.1), and Pillow 13.0.0.
+
 ### Deprecated
 
+- Python 3.12 — importing `civic_digital_twins` on Python 3.12 emits a
+  `FutureWarning`; support will be removed in a future milestone. Upgrade to
+  Python 3.13 or later.
 - `named_shape(prefix, axes)` — declare the shape classes directly (see
   *Shape classes* under Added), which Pyright can check. Emits
   `DeprecationWarning` and will be removed in a future milestone.
