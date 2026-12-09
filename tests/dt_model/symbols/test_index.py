@@ -1536,3 +1536,24 @@ def test_timeseries_formula_over_an_untyped_time_axis_carries_time_axis():
     plain = Index("plain", np.zeros(3), axes=(Axis("time", DOMAIN),))
     ts = TimeseriesIndex("ts", plain * 2.0)
     assert ts.output_axes[0] is TIME_AXIS
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: Index("twice", np.ones((2, 2)), axes=(_ROW, _ROW)), id="value"),
+        pytest.param(lambda: Index("twice", None, axes=(_ROW, _ROW)), id="placeholder"),
+        pytest.param(lambda: ConstIndex("twice", np.ones((2, 2)), axes=(_ROW, _ROW)), id="constant"),
+        pytest.param(
+            lambda: Index("twice", ConstIndex("row", np.ones(2), axes=(_ROW,)) * 2.0, axes=(_ROW, _ROW)), id="formula"
+        ),
+        pytest.param(
+            lambda: DistributionIndex("twice", stats.norm, {"loc": 0.0, "scale": 1.0}, axes=(_ROW, _ROW), shape=(2, 2)),
+            id="distribution",
+        ),
+    ],
+)
+def test_index_rejects_repeated_axes(build):
+    """An index lists each of its axes once, however its value is given."""
+    with pytest.raises(ValueError, match=r"'twice': axes=\(row, row\) lists axis 'row' more than once"):
+        build()

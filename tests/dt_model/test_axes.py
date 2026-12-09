@@ -29,6 +29,7 @@ from civic_digital_twins.dt_model.axes import (
     refine_axis,
     union_axes,
     validate_axis_extent,
+    validate_distinct_axes,
     validate_value_shape,
 )
 
@@ -573,6 +574,36 @@ class TestDeclaredLabels:
         """declared_length covers set axes too, through length= or labels=."""
         assert declared_length(DomainAxis("x", type=SetType(length=4))) == 4
         assert declared_length(DomainAxis("x", type=SetType(labels=("a", "b")))) == 2
+
+
+class TestValidateDistinctAxes:
+    """validate_distinct_axes checks that a value's declared axes are listed once each."""
+
+    ZONE = DomainAxis("zone", type=SetType())
+    HOUR = DomainAxis("hour", type=TimeType(length=24))
+
+    def test_distinct_axes_pass(self):
+        """Different axes, or none, are accepted."""
+        validate_distinct_axes("Index 'v'", (self.ZONE, self.HOUR))
+        validate_distinct_axes("Index 'v'", ())
+
+    def test_repeated_axis_raises(self):
+        """The error names the owner, the axes and the repeated axis, and points to replace_axis."""
+        with pytest.raises(
+            ValueError,
+            match=r"Index 'v': axes=\(zone, hour, zone\) lists axis 'zone' more than once.*replace_axis\(\)",
+        ):
+            validate_distinct_axes("Index 'v'", (self.ZONE, self.HOUR, self.ZONE))
+
+    def test_same_name_axes_of_different_types_are_one_axis(self):
+        """Axes are compared by name and role, so an untyped copy repeats the axis."""
+        with pytest.raises(ValueError, match="lists axis 'zone' more than once"):
+            validate_distinct_axes("Index 'v'", (self.ZONE, Axis("zone", DOMAIN)))
+
+    def test_value_shape_check_rejects_a_repeated_axis(self):
+        """validate_value_shape reports the repeated axis whatever the shape."""
+        with pytest.raises(ValueError, match="lists axis 'zone' more than once"):
+            validate_value_shape("Index 'v'", (self.ZONE, self.ZONE), (3, 3))
 
 
 class TestValidateValueShape:

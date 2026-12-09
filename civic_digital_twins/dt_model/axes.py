@@ -45,6 +45,7 @@ __all__ = [
     "declared_labels",
     "declared_length",
     "validate_axis_extent",
+    "validate_distinct_axes",
     "validate_value_shape",
     "domain_axis_position",
     "filter_by_role",
@@ -557,11 +558,40 @@ def declared_labels(axis: Axis) -> tuple[str, ...] | None:
     return getattr(getattr(axis, "type", None), "labels", None)
 
 
+def validate_distinct_axes(owner: str, axes: Sequence[Axis]) -> None:
+    """Validate that the *axes* a value is declared over are distinct.
+
+    A value carries an axis once. Two dimensions over the same members (the
+    origins and the destinations of a trip matrix) are two axes; a value moves
+    from one to the other with ``replace_axis``.
+
+    Parameters
+    ----------
+    owner:
+        How the value is named in error messages, e.g. ``"Index 'inflow'"``.
+    axes:
+        The declared axes.
+
+    Raises
+    ------
+    ValueError
+        If an axis is listed more than once.
+    """
+    repeated = [ax.name for ax, count in Counter(axes).items() if count > 1]
+    if repeated:
+        raise ValueError(
+            f"{owner}: axes={_axes_repr(axes)} lists axis {repeated[0]!r} more than once. A value carries an "
+            f"axis once: for two dimensions over the same members, declare a second axis and move values "
+            f"onto it with replace_axis()."
+        )
+
+
 def validate_value_shape(owner: str, axes: Sequence[Axis], shape: tuple[int, ...]) -> None:
     """Validate a concrete value's *shape* against the *axes* it is declared over.
 
-    The axes are matched to the dimensions by position, so the value must have
-    one dimension per axis, and each dimension must be ``1`` (a value that does
+    The axes must be distinct (:func:`validate_distinct_axes`). They are
+    matched to the dimensions by position, so the value must have one
+    dimension per axis, and each dimension must be ``1`` (a value that does
     not vary along the axis) or the axis's declared length, when it declares
     one.
 
@@ -577,9 +607,11 @@ def validate_value_shape(owner: str, axes: Sequence[Axis], shape: tuple[int, ...
     Raises
     ------
     ValueError
-        If the rank differs from the number of axes, or a dimension is
-        neither 1 nor the declared length of its axis.
+        If an axis is listed more than once, the rank differs from the
+        number of axes, or a dimension is neither 1 nor the declared length
+        of its axis.
     """
+    validate_distinct_axes(owner, axes)
     if len(shape) != len(axes):
         n = len(axes)
         raise ValueError(
