@@ -353,6 +353,11 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
   `PartitionedEnsemble` sampled a `CategoricalIndex` from the model's
   probabilities, ignoring the scenario's `dict` and `list` overrides; they
   sample from the scenario's.
+- An index or array node whose `axes=` listed an axis twice
+  (`Index("m", np.ones((4, 4)), axes=(NODE, NODE))`) was accepted, and its
+  evaluation failed with an unrelated NumPy error. It raises `ValueError`
+  at construction, naming the axis and pointing to `replace_axis`
+  (`axes.validate_distinct_axes`).
 
 ## [0.12.0] - 2026-09-23
 

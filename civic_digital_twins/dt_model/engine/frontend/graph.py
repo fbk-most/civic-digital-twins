@@ -198,6 +198,7 @@ from ...axes import (
     refine_axis,
     replaced_axis,
     union_axes,
+    validate_distinct_axes,
 )
 from .. import atomic, compileflags
 
@@ -643,12 +644,18 @@ class array_constant[T](Node[T]):
 
     Args:
         values: Array-like data carrying the declared *axes*, in order.
-        axes: The domain axes carried by ``values``, in declaration order.
+        axes: The domain axes carried by ``values``, in declaration order,
+            each listed once.
         name: Optional name for the node.
+
+    Raises
+    ------
+        ValueError: If *axes* lists an axis more than once.
     """
 
     def __init__(self, values: ArrayLike, axes: tuple[Axis, ...] = (), name: str = "") -> None:
         super().__init__(name)
+        validate_distinct_axes(f"array_constant {name!r}" if name else "array_constant", axes)
         self.values: ArrayLike = values
         self._axes = axes
 
@@ -668,11 +675,16 @@ class array_placeholder[T](Node[T]):
     Args:
         name: The name of the placeholder.
         axes: The domain axes carried by the value provided at evaluation
-            time, in declaration order.
+            time, in declaration order, each listed once.
+
+    Raises
+    ------
+        ValueError: If *axes* lists an axis more than once.
     """
 
     def __init__(self, name: str, axes: tuple[Axis, ...] = ()) -> None:
         super().__init__(name)
+        validate_distinct_axes(f"array_placeholder {name!r}", axes)
         self._axes = axes
 
     @functools.cached_property

@@ -24,6 +24,7 @@ from ..axes import (
     filter_by_role,
     refine_axis,
     union_axes,
+    validate_distinct_axes,
     validate_value_shape,
 )
 from ..engine.frontend import graph, linearize
@@ -937,7 +938,9 @@ class Index(GenericIndex):
 
     @classmethod
     def _resolve_axes(cls, name: str, axes: tuple[Axis, ...] | None) -> tuple[Axis, ...] | None:
-        """Return *axes*, or :attr:`FIXED_AXES` when *axes* is ``None``; check that they agree."""
+        """Return *axes*, or :attr:`FIXED_AXES` when *axes* is ``None``; check that they are distinct and agree."""
+        if axes is not None:
+            validate_distinct_axes(f"{cls.__name__} {name!r}", axes)
         fixed: tuple[Axis, ...] | None = getattr(cls, "FIXED_AXES", None)
         if fixed is None:
             return axes

@@ -455,7 +455,10 @@ raises `ValueError` suggesting a declaration.
 **Checks at construction.** An array value (`Index`, `ConstIndex`, a
 `Scenario` override) needs `axes=` with one axis per dimension, and its size
 along each axis must be 1 or the axis's declared length; `ValueError`
-otherwise, naming the index, the axes and the shape.
+otherwise, naming the index, the axes and the shape. `axes=` lists each axis
+once: two dimensions over the same members (the origins and destinations of
+a trip matrix) are two axes
+(§ [Moving a value between axes](#moving-a-value-between-axes)).
 
 **Length 0.** A DOMAIN axis may be empty (`SequenceType(length=0)`,
 `SetType(labels=())`, or values of size 0): an entity axis with no entities.

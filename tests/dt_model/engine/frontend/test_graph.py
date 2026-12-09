@@ -1319,3 +1319,14 @@ def test_node_broadcast_conflicting_carried_axis_raises():
     node = graph.array_constant([1.0, 2.0], axes=(DomainAxis("t", type=TimeType(length=2)),), name="values")
     with pytest.raises(ValueError, match=r"axis 't' is declared with conflicting types"):
         node.broadcast(DomainAxis("t", type=TimeType(length=3)))
+
+
+def test_array_leaf_nodes_reject_repeated_axes():
+    """array_constant and array_placeholder list each of their axes once."""
+    row = DomainAxis("row")
+    with pytest.raises(ValueError, match=r"array_constant 'm': axes=\(row, row\) lists axis 'row' more than once"):
+        graph.array_constant(np.ones((2, 2)), axes=(row, row), name="m")
+    with pytest.raises(ValueError, match=r"array_constant: axes=\(row, row\) lists axis 'row' more than once"):
+        graph.array_constant(np.ones((2, 2)), axes=(row, row))
+    with pytest.raises(ValueError, match=r"array_placeholder 'm': axes=\(row, row\) lists axis 'row' more than once"):
+        graph.array_placeholder("m", axes=(row, row))
