@@ -104,13 +104,16 @@ GenericIndex  (ABC)
   model-layer convenience the engine layer deliberately does not know about.
 - **Domain-typed per-axis operators**, gated by the axis's `DomainType`
   (§ [TimeseriesIndex](#timeseriesindex) below covers `TIME_AXIS`'s
-  `TimeType`; see `axes.py` for the full lattice):
-  - Any `SequenceType`-or-untyped DOMAIN axis (i.e. any axis, since untyped
-    behaves as `SequenceType`) supports `.shift(periods=1, *, axis=..., fill_value=0.0)`
+  `TimeType`; § [Axes](#axes) describes the types):
+  - An ordered DOMAIN axis — untyped, or typed `SequenceType`, `TimeType` or
+    `SpaceType` — supports `.shift(periods=1, *, axis=..., fill_value=0.0)`
     (fill-padded), `.roll(periods=1, *, axis=...)` (circular — two distinct
     methods reading no axis metadata, matching xarray's own `shift`/`roll`
     split), `.diff(periods=1, *, axis=..., fill_value=0.0)`
     (`self - self.shift(...)`), and `.cumulative(*, axis=...)` (running sum).
+    On a `SetType` axis, whose members have no order, they raise
+    `ValueError`. The check uses the axis the operand carries where the
+    operator is applied, merged with the operator's axis argument.
     Every domain type may declare a static `length` (a `SetType` also
     through `labels=`); see [Axes](#axes).
   - A `SpaceType` DOMAIN axis additionally supports `.gradient(*, axis=...)`
@@ -421,7 +424,12 @@ classes as above.
 
 A DOMAIN axis is identified by its name and role. A `DomainAxis` also
 carries a domain `type` (see `axes.py`), which gates the per-axis operators
-and may declare the axis's length:
+and may declare facts about the axis: its length, the labels of its members
+(`SetType`), the spacing and boundary of a spatial grid (`SpaceType`), and
+any field a custom type adds (§ [Custom axis types](#custom-axis-types)).
+The types form two families: unordered sets (`SetType`), and ordered axes
+(`SequenceType`, specialised by `TimeType` and `SpaceType`). A set is not a
+sequence, and a sequence is not a set; an untyped axis is ordered.
 
 | Type | Describes | Enables |
 | ---- | --------- | ------- |
@@ -476,11 +484,15 @@ with `TimeType(length=24)` — they merge by refinement:
 
 - an untyped axis (a plain `Axis`, or `DomainAxis` without `type`) takes the
   other side's type;
-- two types must be of the same class, and agree on every field both
-  declare; `length` and `labels` declared on one side only apply to the
-  merged axis (`SequenceType()` and `SequenceType(length=24)` give
-  `SequenceType(length=24)`); `SpaceType`'s `spacing` and `boundary` must be
-  equal.
+- two types must be of the same class, or one a subclass of the other, and
+  agree on every field both declare; `length` and `labels` declared on one
+  side only apply to the merged axis (`SequenceType()` and
+  `SequenceType(length=24)` give `SequenceType(length=24)`); `SpaceType`'s
+  `spacing` and `boundary` must be equal. The merged type is of the more
+  specific class: `SequenceType(length=24)` and `TimeType()` give
+  `TimeType(length=24)`, so a contract declaring a `SequenceType` axis
+  accepts a `TimeType` value. Types of unrelated classes (`SetType` and
+  `SequenceType`, `TimeType` and `SpaceType`) conflict.
 
 Merging happens wherever axes meet — operands of a formula, an operator's
 axis argument, `.broadcast()`, the axes of an evaluation — and does not
@@ -494,6 +506,64 @@ whose `FIXED_AXES` is more specific than the value raises `ValueError`: a
 contract checks a value it cannot modify, so a value over a plain
 `Axis("time", DOMAIN)` does not satisfy a `TimeseriesIndex` field. A value
 more specific than the contract is accepted.
+
+### Custom axis types
+
+The four axis types are frozen dataclasses. A library can define its own by
+subclassing one of them with `@dataclasses.dataclass(frozen=True)` and
+adding fields, `None` meaning unspecified — for example a set of network
+nodes that also carries the network they belong to:
+
+```python
+import dataclasses
+
+from civic_digital_twins.dt_model.axes import DomainAxis, SetType, refine_axis
+
+
+@dataclasses.dataclass(frozen=True)
+class NodeSet(SetType):
+    network: str | None = None
+
+
+node = DomainAxis("node", type=NodeSet(labels=("a", "b", "c"), network="roads"))
+
+# A model declaring a generic set axis accepts it, keeping the NodeSet
+assert refine_axis(DomainAxis("node", type=SetType()), node) is node
+
+# A NodeSet without network or labels unifies with it
+assert refine_axis(DomainAxis("node", type=NodeSet()), node) is node
+```
+
+Pass the fields a subclass adds by keyword: the base class's fields come
+first in the generated constructor. Field values are immutable and
+hashable, as for any frozen dataclass. State derived from the fields goes in
+fields declared with `init=False`, set in `__post_init__` (calling the base
+class's `__post_init__` first); unification ignores them and derives them
+again.
+
+Where same-name axes meet, two declarations *unify*
+(§ [Same-name axes](#same-name-axes)):
+
+- the class of the result is the more specific of the two classes; if
+  neither is a subclass of the other, they conflict;
+- each field is unified on its own: an unspecified field takes the other
+  side's value, and two values must be equal (`NodeSet(network="roads")` and
+  `NodeSet(network="rail")` conflict);
+- the result is one of the two declarations when it already carries the
+  unified fields, otherwise a new instance built with
+  `dataclasses.replace`, so `__post_init__` runs on it.
+
+With single inheritance, the result does not depend on the order of the
+declarations, however many meet. With multiple inheritance, two classes
+neither of which derives from the other conflict even if a third class
+derives from both.
+
+A subclass must be declared as a dataclass, and keep the constructor fields
+of its base classes (`length`, `labels`, ...) as constructor fields:
+creating an instance of one that is not, or that redeclares such a field
+with `init=False`, raises `TypeError`. The check runs in the base class's
+`__post_init__`, so a subclass defining `__init__` or `__post_init__` calls
+the base class's.
 
 ### Inferred axes and `AxesInferenceWarning`
 

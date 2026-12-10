@@ -474,7 +474,10 @@ way to use axis reduction operations at the model layer. Unlike the
 index's unique DOMAIN axis, raising if there isn't exactly one (see
 [`GenericIndex`](dd-cdt-model.md#genericindex)). The same distinction
 applies to the per-axis operators `shift()`, `roll()`, `diff()`, and
-`cumulative()`, also mirrored on `graph.Node` with `axis` required.
+`cumulative()`, also mirrored on `graph.Node` with `axis` required. These
+follow the order of the positions along the axis, so they raise
+`ValueError` on an axis typed `SetType`, whose members have no order — the
+node classes (`graph.shift`, `graph.roll`, `graph.cumulative`) included.
 
 > **Note on keepdims semantics.**
 > All axis reduction operations always preserve the reduced axis as a size-1 dimension.

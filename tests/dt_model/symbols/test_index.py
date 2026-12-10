@@ -15,7 +15,7 @@ from civic_digital_twins.dt_model import (
     TimeseriesIndex,
     inputs,
 )
-from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis, DomainAxis, SequenceType, SetType, TimeType
+from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis, DomainAxis, SetType, TimeType
 from civic_digital_twins.dt_model.engine.frontend import graph, linearize
 from civic_digital_twins.dt_model.engine.numpybackend import executor
 from civic_digital_twins.dt_model.model.index import (
@@ -1487,7 +1487,7 @@ def test_formula_axes_must_have_types_compatible_with_the_formula():
 def test_formula_combining_conflicting_same_name_axes_raises():
     """Combining values whose same-name axes have conflicting types fails where the formula is built."""
     a = Index("a", np.zeros(24), axes=(_HOUR,))
-    b = Index("b", np.zeros(24), axes=(DomainAxis("hour", type=SequenceType(length=24)),))
+    b = Index("b", np.zeros(24), axes=(DomainAxis("hour", type=SetType(length=24)),))
     with pytest.raises(ValueError, match=r"axis 'hour' is declared with conflicting types .*different kinds of axis"):
         Index("c", a + b)
 
@@ -1557,3 +1557,12 @@ def test_index_rejects_repeated_axes(build):
     """An index lists each of its axes once, however its value is given."""
     with pytest.raises(ValueError, match=r"'twice': axes=\(row, row\) lists axis 'row' more than once"):
         build()
+
+
+def test_ordered_axis_operators_reject_a_set_axis():
+    """Index.shift/roll/diff/cumulative go through the same check as the graph nodes."""
+    zone = DomainAxis("zone", type=SetType(labels=("n", "s")))
+    load = ConstIndex("load", np.array([1.0, 2.0]), axes=(zone,))
+    for call in (load.shift, load.roll, load.diff, load.cumulative):
+        with pytest.raises(ValueError, match=r"requires an ordered axis"):
+            call(axis=zone)

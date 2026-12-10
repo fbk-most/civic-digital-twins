@@ -2,6 +2,9 @@
 
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
+import itertools
+
 import pytest
 
 from civic_digital_twins.dt_model.axes import (
@@ -27,6 +30,7 @@ from civic_digital_twins.dt_model.axes import (
     domain_axis_position,
     filter_by_role,
     refine_axis,
+    replaced_axis,
     union_axes,
     validate_axis_extent,
     validate_distinct_axes,
@@ -209,7 +213,7 @@ class TestRefineAxis:
             (TimeType(length=24), TimeType(length=168), "length 24 against length 168"),
             (SetType(length=4), SetType(labels=("c", "n", "s")), "length 4 against length 3"),
             (SetType(labels=("c", "n", "s")), SetType(labels=("n", "c", "s")), "different labels"),
-            (SequenceType(), TimeType(), "different kinds of axis"),
+            (TimeType(), SpaceType(), "different kinds of axis"),
             (SetType(), SpaceType(), "different kinds of axis"),
             (SpaceType(spacing=10.0), SpaceType(spacing=5.0), "different spacing or boundary"),
             (SpaceType(), SpaceType(boundary=Wrap()), "different spacing or boundary"),
@@ -236,10 +240,226 @@ class TestRefineAxis:
         with pytest.raises(ValueError, match=r"different declarations"):
             refine_axis(DomainAxis("c", type=custom), DomainAxis("c", type=Custom()))  # type: ignore[arg-type]
 
+        class Valued:
+            def __init__(self, value: int) -> None:
+                self.value = value
+
+            def __eq__(self, other: object) -> bool:
+                return isinstance(other, Valued) and other.value == self.value
+
+            __hash__ = None  # type: ignore[assignment]
+
+        first = DomainAxis("v", type=Valued(1))  # type: ignore[arg-type]
+        assert refine_axis(first, DomainAxis("v", type=Valued(1))) is first  # type: ignore[arg-type]
+
     def test_different_axes_raise(self):
         """refine_axis only merges equal axes."""
         with pytest.raises(ValueError, match=r"are different axes"):
             refine_axis(Axis("x", DOMAIN), Axis("y", DOMAIN))
+
+
+@dataclasses.dataclass(frozen=True)
+class _Network(SetType):
+    """A set type carrying the network its members belong to, as a library would define it."""
+
+    network: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _Indexed(SetType):
+    """A set type deriving a label-to-position map from its labels."""
+
+    positions: dict[str, int] = dataclasses.field(init=False, compare=False, hash=False, default_factory=dict)
+
+    def __post_init__(self) -> None:
+        SetType.__post_init__(self)
+        object.__setattr__(self, "positions", {label: i for i, label in enumerate(self.labels or ())})
+
+
+class TestRefineSubclasses:
+    """Unification: the more specific class, each field unified on its own (None is unspecified)."""
+
+    @pytest.mark.parametrize("swap", [False, True])
+    def test_unspecified_field_takes_the_other_value(self, swap):
+        """An instance without network or length meets one with both: the complete instance is returned."""
+        generic = DomainAxis("node", type=_Network())
+        sized = DomainAxis("node", type=_Network(length=3, network="roads"))
+        first, second = (sized, generic) if swap else (generic, sized)
+        assert refine_axis(first, second) is sized
+
+    @pytest.mark.parametrize("swap", [False, True])
+    def test_base_refined_by_subclass(self, swap):
+        """SequenceType(length=24) and TimeType() give TimeType(length=24), in either order."""
+        first, second = DomainAxis("t", type=SequenceType(length=24)), DomainAxis("t", type=TimeType())
+        if swap:
+            first, second = second, first
+        merged = refine_axis(first, second)
+        assert type(_type(merged)) is TimeType
+        assert _type(merged) == TimeType(length=24)
+
+    def test_space_refines_sequence(self):
+        """A SequenceType length and a SpaceType's spacing and boundary combine into a SpaceType."""
+        merged = refine_axis(DomainAxis("x", type=SequenceType(length=5)), DomainAxis("x", type=SpaceType(2.0, Wrap())))
+        assert _type(merged) == SpaceType(2.0, Wrap(), length=5)
+
+    def test_subclass_instance_declaring_everything_is_returned(self):
+        """A SetType() contract and a subclass value: the value's axis is returned as is."""
+        value = DomainAxis("node", type=_Network(labels=("a", "b"), network="roads"))
+        assert refine_axis(DomainAxis("node", type=SetType()), value) is value
+        assert refine_axis(DomainAxis("node", type=SetType(labels=("a", "b"))), value) is value
+
+    def test_fields_from_both_sides_build_a_new_instance(self):
+        """Labels declared only by the base instance and the subclass's own field give a new subclass instance."""
+        labelled = DomainAxis("node", type=SetType(labels=("a", "b")))
+        merged = _type(refine_axis(labelled, DomainAxis("node", type=_Network(network="roads"))))
+        assert merged == _Network(labels=("a", "b"), network="roads")
+
+    def test_the_constructor_runs_on_the_new_instance(self):
+        """State a subclass derives from its fields is derived again for the merged instance."""
+        merged = _type(refine_axis(DomainAxis("n", type=_Indexed()), DomainAxis("n", type=SetType(labels=("a", "b")))))
+        assert isinstance(merged, _Indexed)
+        assert merged.positions == {"a": 0, "b": 1}
+
+    def test_the_result_does_not_depend_on_order(self):
+        """Three declarations meeting in any order unify to the same type, or conflict in every order."""
+        compatible = [SetType(labels=("a", "b", "c")), _Network(network="roads"), SetType(length=3)]
+        results = {
+            union_axes(*[(DomainAxis("n", type=t),) for t in order])[0].type  # type: ignore[attr-defined]
+            for order in itertools.permutations(compatible)
+        }
+        assert results == {_Network(labels=("a", "b", "c"), network="roads")}
+        conflicting = [SetType(labels=("a", "b", "c")), _Network(network="roads"), _Network(length=3, network="rail")]
+        for order in itertools.permutations(conflicting):
+            with pytest.raises(ValueError, match=r"different network"):
+                union_axes(*[(DomainAxis("n", type=t),) for t in order])
+
+    def test_constructor_rejecting_the_unified_fields_is_a_conflict(self):
+        """A subclass constructor refusing the combination of fields makes the merge a conflict."""
+
+        @dataclasses.dataclass(frozen=True)
+        class Small(SetType):
+            def __post_init__(self) -> None:
+                SetType.__post_init__(self)
+                if self.labels is not None and len(self.labels) > 1:
+                    raise ValueError("at most one member")
+
+        with pytest.raises(ValueError, match=r"conflicting types .*: at most one member"):
+            refine_axis(DomainAxis("s", type=Small()), DomainAxis("s", type=SetType(labels=("a", "b"))))
+
+    @pytest.mark.parametrize("base", [SetType, SequenceType, TimeType, SpaceType])
+    def test_subclass_must_be_a_dataclass(self, base):
+        """Creating an instance of a subclass not declared as a dataclass raises TypeError."""
+        plain = type("Plain", (base,), {"__slots__": ()})
+        with pytest.raises(
+            TypeError,
+            match=rf"Plain must be declared with @dataclasses.dataclass\(frozen=True\) to subclass {base.__name__}",
+        ):
+            plain()
+
+    def test_base_fields_must_stay_constructor_fields(self):
+        """A subclass deriving a field of its built-in base raises TypeError when instantiated."""
+
+        @dataclasses.dataclass(frozen=True)
+        class NetworkSet(SetType):
+            network: tuple[str, ...] | None = None
+            labels: tuple[str, ...] | None = dataclasses.field(default=None, init=False)  # type: ignore[assignment]
+
+        with pytest.raises(TypeError, match=r"NetworkSet declares labels with init=False"):
+            NetworkSet(network=("a", "b"))
+
+        @dataclasses.dataclass(frozen=True)
+        class Net(SetType):
+            network: tuple[str, ...] | None = None
+
+        @dataclasses.dataclass(frozen=True)
+        class Regional(Net):
+            region: str | None = None
+            network: tuple[str, ...] | None = dataclasses.field(default=None, init=False)  # type: ignore[assignment]
+
+        with pytest.raises(
+            TypeError, match=r"Regional declares network with init=False; the constructor fields of Net"
+        ):
+            Regional(region="r")
+
+    def test_types_outside_the_vocabulary_do_not_refine_built_ins(self):
+        """A type that is not an axis type merges with a built-in only when equal, even as a base class of it."""
+
+        class Marker:
+            pass
+
+        @dataclasses.dataclass(frozen=True)
+        class Marked(SetType, Marker):
+            pass
+
+        for other in (Marker(), object()):
+            for first, second in ((other, Marked(length=3)), (Marked(length=3), other)):
+                with pytest.raises(ValueError, match=r"different declarations"):
+                    refine_axis(DomainAxis("x", type=first), DomainAxis("x", type=second))  # type: ignore[arg-type]
+
+    def test_derived_fields_are_not_unified(self):
+        """Fields computed in __post_init__ are derived again, not compared, in any order."""
+        decls = [_Indexed(), SetType(labels=("a", "b")), _Indexed(labels=("a", "b")), _Indexed(length=2)]
+        results = {
+            union_axes(*[(DomainAxis("n", type=t),) for t in order])[0].type  # type: ignore[attr-defined]
+            for order in itertools.permutations(decls)
+        }
+        assert results == {_Indexed(labels=("a", "b"))}
+        assert next(iter(results)).positions == {"a": 0, "b": 1}  # type: ignore[attr-defined]
+
+    def test_fields_excluded_from_equality_are_unified(self):
+        """A field with compare=False is still unified: no side's value is dropped."""
+
+        @dataclasses.dataclass(frozen=True)
+        class Tagged(SetType):
+            tag: str | None = dataclasses.field(default=None, compare=False)
+
+        assert _type(refine_axis(DomainAxis("t", type=Tagged(tag="y")), DomainAxis("t", type=Tagged()))).tag == "y"  # type: ignore[union-attr]
+        with pytest.raises(ValueError, match=r"different tag"):
+            refine_axis(DomainAxis("t", type=Tagged(tag="x")), DomainAxis("t", type=Tagged(tag="y")))
+
+    def test_any_constructor_error_is_a_conflict(self):
+        """Whatever a subclass constructor raises on the unified fields, the merge raises ValueError."""
+
+        @dataclasses.dataclass(frozen=True)
+        class Picky(SetType):
+            def __post_init__(self) -> None:
+                SetType.__post_init__(self)
+                if self.labels is not None:
+                    raise KeyError("no labels here")
+
+        with pytest.raises(ValueError, match=r"conflicting types .*no labels here"):
+            refine_axis(DomainAxis("p", type=Picky()), DomainAxis("p", type=SetType(labels=("a",))))
+
+    @pytest.mark.parametrize(
+        ("left", "right", "reason"),
+        [
+            (_Network(length=3, network="roads"), _Network(length=3, network="rail"), "different network"),
+            (_Network(network="roads"), _Network(length=3, network="rail"), "different network"),
+            (_Network(length=3, network="roads"), SetType(length=4), "length 3 against length 4"),
+            (_Network(labels=("a", "b"), network="roads"), SetType(labels=("b", "a")), "different labels"),
+            (_Network(network="roads"), SequenceType(), "different kinds of axis"),
+            (SpaceType(), SpaceType(2.0), "different spacing or boundary"),
+        ],
+    )
+    def test_conflicts(self, left, right, reason):
+        """Declarations that do not unify raise, naming the reason, in either order."""
+        with pytest.raises(ValueError, match=r"axis 'ax' is declared with conflicting types") as excinfo:
+            refine_axis(DomainAxis("ax", type=left), DomainAxis("ax", type=right))
+        assert reason in str(excinfo.value)
+        with pytest.raises(ValueError, match=r"axis 'ax' is declared with conflicting types"):
+            refine_axis(DomainAxis("ax", type=right), DomainAxis("ax", type=left))
+
+    def test_replacing_a_subclass_typed_axis(self):
+        """Replacing a subclass-typed axis by a SetType() axis gives the target carrying the subclass type."""
+        source = DomainAxis("node", type=_Network(labels=("a", "b"), network="roads"))
+        replaced = replaced_axis(source, DomainAxis("origin", type=SetType()))
+        assert replaced.name == "origin"
+        assert _type(replaced) is _type(source)
+
+    def test_replacing_onto_an_equal_type_returns_the_target(self):
+        """When source and target declare equal types, the target is returned."""
+        target = DomainAxis("origin", type=_Network(length=3, network="roads"))
+        assert replaced_axis(DomainAxis("node", type=_Network(length=3, network="roads")), target) is target
 
 
 class TestFilterByRole:

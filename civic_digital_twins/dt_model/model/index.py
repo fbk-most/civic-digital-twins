@@ -199,10 +199,9 @@ def _require_space_type(axis: Axis) -> SpaceType:
     """Return *axis*'s :class:`~..axes.SpaceType`, or raise if it does not carry one.
 
     Gates ``gradient``/``laplacian`` to axes that actually carry the metric
-    (``spacing``) and boundary policy those operators need. ``isinstance``
-    against the ``SetType``/``SequenceType``/``SpaceType`` lattice is the
-    right check here: an axis's *capability* (what operator vocabulary it
-    unlocks) is exactly what that lattice models.
+    (``spacing``) and boundary policy those operators need. An axis's type
+    states what operators it supports, so ``isinstance`` against
+    ``SpaceType`` (a subclass included) is the check.
     """
     axis_type = getattr(axis, "type", None)
     if not isinstance(axis_type, SpaceType):

@@ -193,6 +193,8 @@ from ...axes import (
     Axis,
     BoundaryCondition,
     Reflect,
+    SetType,
+    _same_type_declaration,
     declared_labels,
     declared_length,
     refine_axis,
@@ -525,19 +527,33 @@ class Node[T]:
         return project_using_quantile(self, axis, q)
 
     def shift(self, axis: Axis, periods: int = 1, fill_value: float = 0.0) -> Node[T]:
-        """Return a node shifting this node's values along axis, filling exposed positions."""
+        """Return a node shifting this node's values along axis, filling exposed positions.
+
+        The axis must be ordered: a ``SetType`` axis raises ``ValueError``.
+        """
         return shift(self, axis, periods, fill_value)
 
     def roll(self, axis: Axis, periods: int = 1) -> Node[T]:
-        """Return a node circularly shifting this node's values along axis."""
+        """Return a node circularly shifting this node's values along axis.
+
+        The axis must be ordered: a ``SetType`` axis raises ``ValueError``.
+        """
         return roll(self, axis, periods)
 
     def cumulative(self, axis: Axis) -> Node[T]:
-        """Return a node computing the cumulative (running) sum of this node's values along axis."""
+        """Return a node computing the cumulative (running) sum of this node's values along axis.
+
+        The axis must be ordered: a ``SetType`` axis raises ``ValueError``.
+        """
         return cumulative(self, axis)
 
     def diff(self, axis: Axis, periods: int = 1, fill_value: float = 0.0) -> Node[T]:
-        """Return a node computing the difference between this node and its shifted self."""
+        """Return a node computing the difference between this node and its shifted self.
+
+        The axis must be ordered: a ``SetType`` axis raises ``ValueError``.
+        """
+        _check_axis_arguments(self, (axis,))
+        _require_ordered_axis(self, axis, "diff")
         return self - self.shift(axis, periods, fill_value)
 
     def broadcast(self, *axes: Axis) -> Node[T]:
@@ -1218,7 +1234,26 @@ def _piecewise_to_node[T](
 
 def _refines(carried: Axis, axis: Axis) -> bool:
     """Whether *axis* adds a type declaration to the same-name *carried* axis (raises on conflict)."""
-    return getattr(refine_axis(carried, axis), "type", None) != getattr(carried, "type", None)
+    return not _same_type_declaration(getattr(refine_axis(carried, axis), "type", None), getattr(carried, "type", None))
+
+
+def _require_ordered_axis(node: Node, axis: Axis, operation: str) -> None:
+    """Raise if *axis*, merged with the same-name axis *node* carries, is a set (unordered) axis.
+
+    ``shift``, ``roll``, ``diff`` and ``cumulative`` follow the order of the
+    positions along the axis, which a ``SetType`` axis does not define. An
+    untyped axis is ordered.
+    """
+    carried = tuple(ax for ax in node.output_axes if ax == axis)
+    merged_type = getattr(union_axes(carried, (axis,))[0], "type", None)
+    if isinstance(merged_type, SetType):
+        operand_type = getattr(carried[0], "type", None) if carried else None
+        where = "the operand carries it typed" if isinstance(operand_type, SetType) else "it is typed"
+        raise ValueError(
+            f"{operation} requires an ordered axis, but {where} {merged_type!r}, a set whose members have no "
+            f"order (axis {axis.name!r}). Declare the axis with SequenceType, TimeType or SpaceType, or leave it "
+            f"untyped."
+        )
 
 
 def _check_axis_arguments(node: Node, axes: tuple[Axis, ...]) -> None:
@@ -1481,9 +1516,14 @@ class AxisOp[T](Node[T]):
         name: Optional node name for debugging.
     """
 
+    _requires_order: str | None = None
+    """Name of the operation, for operations that follow the order of the positions along the axis."""
+
     def __init__(self, node: Node[T], axis: Axis, name: str = "") -> None:
         super().__init__(name)
         _check_axis_arguments(node, (axis,))
+        if self._requires_order is not None:
+            _require_ordered_axis(node, axis, self._requires_order)
         self.node = node
         self.axis = axis
 
@@ -1511,7 +1551,13 @@ class shift[T](AxisOp[T]):
         axis: Semantic axis along which to shift.
         periods: Number of positions to shift by (may be negative).
         fill_value: Value used for positions exposed at the boundary.
+
+    Raises
+    ------
+        ValueError: If the axis is typed ``SetType``, whose members have no order.
     """
+
+    _requires_order = "shift"
 
     def __init__(self, node: Node[T], axis: Axis, periods: int = 1, fill_value: float = 0.0, name: str = "") -> None:
         super().__init__(node, axis, name)
@@ -1538,7 +1584,13 @@ class roll[T](AxisOp[T]):
         node: Input tensor.
         axis: Semantic axis along which to roll.
         periods: Number of positions to roll by (may be negative).
+
+    Raises
+    ------
+        ValueError: If the axis is typed ``SetType``, whose members have no order.
     """
+
+    _requires_order = "roll"
 
     def __init__(self, node: Node[T], axis: Axis, periods: int = 1, name: str = "") -> None:
         super().__init__(node, axis, name)
@@ -1558,7 +1610,13 @@ class cumulative[T](AxisOp[T]):
     Args:
         node: Input tensor.
         axis: Semantic axis along which to accumulate.
+
+    Raises
+    ------
+        ValueError: If the axis is typed ``SetType``, whose members have no order.
     """
+
+    _requires_order = "cumulative"
 
     def __repr__(self) -> str:
         """Return a round-trippable SSA representation of the node."""
