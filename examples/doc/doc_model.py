@@ -784,6 +784,25 @@ def _demo_replace_axis() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _demo_custom_axis_type() -> None:
+    """Block: a library's own set type, unified with generic declarations."""
+    import dataclasses
+
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType, refine_axis
+
+    @dataclasses.dataclass(frozen=True)
+    class NodeSet(SetType):
+        network: str | None = None
+
+    node = DomainAxis("node", type=NodeSet(labels=("a", "b", "c"), network="roads"))
+
+    # A model declaring a generic set axis accepts it, keeping the NodeSet
+    assert refine_axis(DomainAxis("node", type=SetType()), node) is node
+
+    # A NodeSet without network or labels unifies with it
+    assert refine_axis(DomainAxis("node", type=NodeSet()), node) is node
+
+
 def _demo_take() -> None:
     """Block: take reads a table over a category axis at each tree's species."""
     import numpy as np
@@ -886,6 +905,7 @@ _demo_shape_classes()
 _demo_inline_shapes()
 _demo_replace_axis()
 _demo_take()
+_demo_custom_axis_type()
 _demo_05_recommended_api()
 _demo_config_routing()
 _demo_06_scenario_overrides()

@@ -17,7 +17,7 @@ import typing
 from collections.abc import Callable, Iterator
 from typing import Any, Literal, TypeVar, dataclass_transform, overload
 
-from ..axes import Axis
+from ..axes import Axis, _same_type_declaration
 from .index import Axes, GenericIndex, _verify_declared_axes
 from .model import ConfigTypeMismatchError
 
@@ -380,7 +380,7 @@ def _verify_contract_axes(owner: str, declared: tuple[Axis, ...], index: Generic
     declared_by_axis = {ax: ax for ax in declared}
     for value_axis, merged_axis in zip(actual, merged, strict=True):
         value_type = getattr(value_axis, "type", None)
-        if getattr(merged_axis, "type", None) != value_type:
+        if not _same_type_declaration(getattr(merged_axis, "type", None), value_type):
             declared_type = getattr(declared_by_axis[value_axis], "type", None)
             value_desc = "untyped" if value_type is None else f"typed {value_type!r}"
             raise ValueError(

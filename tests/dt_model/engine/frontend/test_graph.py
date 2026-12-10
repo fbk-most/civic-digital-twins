@@ -2,6 +2,7 @@
 
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 import subprocess
 import textwrap
 from collections.abc import Iterable
@@ -17,6 +18,7 @@ from civic_digital_twins.dt_model.axes import (
     Reflect,
     SequenceType,
     SetType,
+    SpaceType,
     TimeType,
 )
 from civic_digital_twins.dt_model.engine import compileflags
@@ -1287,6 +1289,9 @@ def test_operator_axis_conflicting_with_the_operand_raises():
         graph.laplacian(node, (other,), (1.0,), (Reflect,))
 
 
+@pytest.mark.xfail(
+    reason="shift, roll, diff and cumulative require an ordered axis, and only SetType axes carry labels", strict=True
+)
 def test_operator_axis_compatible_with_the_operand_is_accepted():
     """An untyped or less specific operator axis names the operand's axis."""
     zone = DomainAxis("zone", type=SetType(labels=("n", "s")))
@@ -1330,3 +1335,85 @@ def test_array_leaf_nodes_reject_repeated_axes():
         graph.array_constant(np.ones((2, 2)), axes=(row, row))
     with pytest.raises(ValueError, match=r"array_placeholder 'm': axes=\(row, row\) lists axis 'row' more than once"):
         graph.array_placeholder("m", axes=(row, row))
+
+
+class TestOrderedAxisOperators:
+    """shift, roll, diff and cumulative require an ordered axis."""
+
+    ZONE = DomainAxis("zone", type=SetType(length=2))
+
+    @pytest.mark.parametrize(
+        ("operation", "call"),
+        [
+            ("shift", lambda node, axis: node.shift(axis)),
+            ("roll", lambda node, axis: node.roll(axis)),
+            ("diff", lambda node, axis: node.diff(axis)),
+            ("cumulative", lambda node, axis: node.cumulative(axis)),
+        ],
+    )
+    def test_set_axis_raises(self, operation, call):
+        """A SetType axis raises, naming the operation and the axis."""
+        node = graph.array_placeholder("load", axes=(self.ZONE,))
+        with pytest.raises(
+            ValueError, match=rf"{operation} requires an ordered axis, but the operand carries it typed SetType"
+        ):
+            call(node, self.ZONE)
+
+    def test_set_type_carried_by_the_operand(self):
+        """An untyped axis argument naming a set axis the operand carries raises."""
+        node = graph.array_placeholder("load", axes=(self.ZONE,))
+        with pytest.raises(
+            ValueError, match=r"shift requires an ordered axis, but the operand carries it typed SetType"
+        ):
+            node.shift(Axis("zone", DOMAIN))
+
+    def test_set_type_given_by_the_argument(self):
+        """A set-typed argument naming an untyped axis of the operand raises, naming the argument's type."""
+        node = graph.array_placeholder("load", axes=(Axis("zone", DOMAIN),))
+        with pytest.raises(ValueError, match=r"cumulative requires an ordered axis, but it is typed SetType"):
+            node.cumulative(self.ZONE)
+
+    def test_broadcast_keeps_fields_excluded_from_equality(self):
+        """.broadcast() attaches a declaration differing only in a compare=False field."""
+
+        @dataclasses.dataclass(frozen=True)
+        class Noted(SetType):
+            note: str | None = dataclasses.field(default=None, compare=False)
+
+        node = graph.array_placeholder("p", axes=(DomainAxis("z", type=Noted()),))
+        widened = node.broadcast(DomainAxis("z", type=Noted(note="x")))
+        assert widened.output_axes[0].type.note == "x"  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize("node_class", [graph.shift, graph.roll, graph.cumulative])
+    def test_node_classes_check_too(self, node_class):
+        """Building the nodes directly goes through the same check."""
+        node = graph.array_placeholder("load", axes=(self.ZONE,))
+        with pytest.raises(ValueError, match=r"requires an ordered axis"):
+            node_class(node, self.ZONE)
+
+    def test_set_subclass_raises(self):
+        """A subclass of SetType is a set axis too."""
+
+        @dataclasses.dataclass(frozen=True)
+        class Members(SetType):
+            pass
+
+        zone = DomainAxis("zone", type=Members())
+        with pytest.raises(ValueError, match=r"roll requires an ordered axis"):
+            graph.array_placeholder("load", axes=(zone,)).roll(zone)
+
+    @pytest.mark.parametrize(
+        "axis",
+        [
+            Axis("t", DOMAIN),
+            DomainAxis("t"),
+            DomainAxis("t", type=SequenceType()),
+            DomainAxis("t", type=TimeType()),
+            DomainAxis("t", type=SpaceType()),
+        ],
+    )
+    def test_ordered_axes_accepted(self, axis):
+        """Untyped axes and the SequenceType family are ordered."""
+        node = graph.array_placeholder("load", axes=(axis,))
+        assert node.cumulative(axis).output_axes == (axis,)
+        assert node.diff(axis).output_axes == (axis,)

@@ -17,6 +17,7 @@ the module-role convention behind this layout.)
 
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from typing import Protocol
@@ -142,8 +143,8 @@ class DomainAxis(Axis):
         See :class:`Axis`.
     type:
         Optional :class:`DomainType` instance (e.g. ``TimeType()``,
-        ``SpaceType(spacing=10.0)``). ``None`` means "untyped", which the
-        type lattice treats as :class:`SequenceType` by default.
+        ``SpaceType(spacing=10.0)``). ``None`` means "untyped": an ordered
+        axis, as with :class:`SequenceType`.
     """
 
     __slots__ = ("type",)
@@ -161,17 +162,66 @@ class DomainType(Protocol):
     """Capability descriptor a :class:`DomainAxis` carries; operators dispatch on it.
 
     Reductions and element-wise operations are universal for any domain
-    axis. Higher-level operations are gated by the concrete type, forming a
-    lattice: ``SetType`` (reductions + selection only) is extended by
-    ``SequenceType`` (adds ``shift``/``roll``/``diff``/``cumulative`` for
-    ordered 1-D domains, gated by ``isinstance(axis.type, SequenceType)``),
-    which is in turn extended by ``TimeType`` (calendar semantics — mostly
-    deferred, currently a plain marker) and ``SpaceType`` (+ a metric and
-    boundary condition, gating ``gradient``/``laplacian``).
+    axis. The types form two families:
 
-    An untyped (``type=None``) :class:`DomainAxis` behaves as
+    - unordered sets, :class:`SetType`: reductions and selection, by label
+      when the type declares labels;
+    - ordered axes, :class:`SequenceType`: adds ``shift``/``roll``/``diff``/
+      ``cumulative``, which follow the order of the positions and raise on
+      a ``SetType`` axis. It is specialised by :class:`TimeType` (calendar
+      time, currently a plain marker) and :class:`SpaceType` (a metric and a
+      boundary condition, gating ``gradient``/``laplacian``).
+
+    A set is not a sequence, and a sequence is not a set. An untyped
+    (``type=None``) :class:`DomainAxis` is ordered, as with
     :class:`SequenceType`.
+
+    The four classes are frozen dataclasses, and can be subclassed, e.g. by
+    a library whose set type carries the network its members belong to. A
+    subclass is declared with ``@dataclasses.dataclass(frozen=True)`` and
+    adds fields, with ``None`` meaning unspecified, passed by keyword; field
+    values are immutable and hashable. State derived from the fields goes in
+    ``init=False`` fields set in ``__post_init__``; unification ignores them
+    and derives them again. Where same-name axes meet, two
+    declarations unify (:func:`refine_axis`): the class of the result is the
+    more specific of the two (one must be a subclass of the other), and each
+    field is unified on its own — an unspecified field takes the other
+    side's value, two values must be equal. The result is one of the two
+    declarations when it already carries the unified fields, otherwise a
+    new instance built with :func:`dataclasses.replace`. With single
+    inheritance, unification does not depend on the order of the
+    declarations, however many meet. Creating an instance of a subclass not
+    declared as a dataclass, or redeclaring a constructor field of a base
+    class with ``init=False``, raises ``TypeError``.
     """
+
+
+def _require_dataclass_subclass(domain_type: object) -> None:
+    """Raise ``TypeError`` unless the class of *domain_type* is a dataclass keeping its base's constructor fields.
+
+    Unification (:func:`refine_axis`) reads a type's declaration from its
+    constructor fields and builds merged instances with
+    :func:`dataclasses.replace`, so a subclass declares what it adds as
+    fields, and does not turn a constructor field of any base class into
+    derived state.
+    """
+    cls = type(domain_type)
+    base = next(b for b in cls.__mro__ if b.__module__ == __name__)
+    if "__dataclass_fields__" not in cls.__dict__:
+        raise TypeError(
+            f"{cls.__name__} must be declared with @dataclasses.dataclass(frozen=True) to subclass "
+            f"{base.__name__}: axis types declare their state as dataclass fields."
+        )
+    own_init = {field.name for field in dataclasses.fields(cls) if field.init}  # type: ignore[arg-type]
+    for ancestor in cls.__mro__[1:]:
+        if "__dataclass_fields__" not in ancestor.__dict__:
+            continue
+        derived = [field.name for field in dataclasses.fields(ancestor) if field.init and field.name not in own_init]
+        if derived:
+            raise TypeError(
+                f"{cls.__name__} declares {', '.join(derived)} with init=False; the constructor fields of "
+                f"{ancestor.__name__} stay constructor fields in a subclass, so that declarations can be unified."
+            )
 
 
 def _validate_declared_extent(length: int | None, *, size: int, axis_name: str) -> None:
@@ -183,6 +233,7 @@ def _validate_declared_extent(length: int | None, *, size: int, axis_name: str) 
     )
 
 
+@dataclasses.dataclass(frozen=True, slots=True, repr=False)
 class SetType:
     """Unordered domain: reductions and selection only.
 
@@ -212,9 +263,13 @@ class SetType:
     the axis) along it.
     """
 
-    __slots__ = ("length", "labels")
+    length: int | None = None
+    labels: Sequence[str] | None = None
 
-    def __init__(self, length: int | None = None, labels: Sequence[str] | None = None) -> None:
+    def __post_init__(self) -> None:
+        """Validate the labels and the length, and set the length from the labels."""
+        _require_dataclass_subclass(self)
+        length, labels = self.length, self.labels
         if labels is not None:
             labels = tuple(labels)
             non_str = [label for label in labels if not isinstance(label, str)]
@@ -230,33 +285,24 @@ class SetType:
             length = len(labels)
         if length is not None and length < 0:
             raise ValueError(f"SetType length must not be negative; got {length!r}.")
-        self.length: int | None = length
-        self.labels: tuple[str, ...] | None = labels
+        object.__setattr__(self, "length", length)
+        object.__setattr__(self, "labels", labels)
 
     def validate_extent(self, *, size: int, axis_name: str) -> None:
         """Validate that *size* is ``1`` or the declared length (when there is one)."""
         _validate_declared_extent(self.length, size=size, axis_name=axis_name)
 
-    def __eq__(self, other: object) -> bool:
-        """Return True for a ``SetType`` with the same length and labels."""
-        if type(other) is not type(self):
-            return NotImplemented
-        assert isinstance(other, SetType)
-        return self.length == other.length and self.labels == other.labels
-
-    def __hash__(self) -> int:
-        """Hash based on length and labels."""
-        return hash((type(self), self.length, self.labels))
-
     def __repr__(self) -> str:
         """Return a round-trippable string representation."""
+        name = type(self).__name__
         if self.labels is not None:
-            return f"SetType(labels={self.labels!r})"
+            return f"{name}(labels={self.labels!r})"
         if self.length is not None:
-            return f"SetType(length={self.length!r})"
-        return "SetType()"
+            return f"{name}(length={self.length!r})"
+        return f"{name}()"
 
 
+@dataclasses.dataclass(frozen=True, slots=True, repr=False)
 class SequenceType:
     """Ordered, 1-D domain: gates ``shift``/``roll``/``diff``/``cumulative``.
 
@@ -269,12 +315,13 @@ class SequenceType:
         ``1`` (broadcast singleton) along it.
     """
 
-    __slots__ = ("length",)
+    length: int | None = None
 
-    def __init__(self, length: int | None = None) -> None:
-        if length is not None and length < 0:
-            raise ValueError(f"SequenceType length must not be negative; got {length!r}.")
-        self.length = length
+    def __post_init__(self) -> None:
+        """Validate the length."""
+        _require_dataclass_subclass(self)
+        if self.length is not None and self.length < 0:
+            raise ValueError(f"{type(self).__name__} length must not be negative; got {self.length!r}.")
 
     def validate_extent(self, *, size: int, axis_name: str) -> None:
         """Validate that *size* is compatible with this axis type.
@@ -284,24 +331,13 @@ class SequenceType:
         """
         _validate_declared_extent(self.length, size=size, axis_name=axis_name)
 
-    def __eq__(self, other: object) -> bool:
-        """Return True for an object of the same class with the same length."""
-        if type(other) is not type(self):
-            return NotImplemented
-        assert isinstance(other, SequenceType)
-        return self.length == other.length
-
-    def __hash__(self) -> int:
-        """Hash based on class and length."""
-        return hash((type(self), self.length))
-
     def __repr__(self) -> str:
         """Return a round-trippable string representation."""
-        if self.length is None:
-            return "SequenceType()"
-        return f"SequenceType(length={self.length!r})"
+        name = type(self).__name__
+        return f"{name}()" if self.length is None else f"{name}(length={self.length!r})"
 
 
+@dataclasses.dataclass(frozen=True, slots=True, repr=False)
 class TimeType(SequenceType):
     """:class:`SequenceType` specialized for calendar time.
 
@@ -315,17 +351,6 @@ class TimeType(SequenceType):
     Calendar-specific metadata (e.g. a sampling interval) is not represented
     yet.
     """
-
-    __slots__ = ()
-
-    def __init__(self, length: int | None = None) -> None:
-        super().__init__(length=length)
-
-    def __repr__(self) -> str:
-        """Return a round-trippable string representation."""
-        if self.length is None:
-            return "TimeType()"
-        return f"TimeType(length={self.length!r})"
 
 
 class Constant:
@@ -493,6 +518,7 @@ declared policy and its parameter, if any.
 """
 
 
+@dataclasses.dataclass(frozen=True, slots=True, repr=False)
 class SpaceType(SequenceType):
     """:class:`SequenceType` with a metric (grid spacing) and boundary condition.
 
@@ -509,35 +535,17 @@ class SpaceType(SequenceType):
         Optional declared axis length.
     """
 
-    __slots__ = ("spacing", "boundary")
-
-    def __init__(
-        self,
-        spacing: float = 1.0,
-        boundary: BoundaryCondition = Reflect,
-        *,
-        length: int | None = None,
-    ) -> None:
-        super().__init__(length=length)
-        self.spacing = spacing
-        self.boundary = boundary
-
-    def __eq__(self, other: object) -> bool:
-        """Return True for a ``SpaceType`` with the same spacing, boundary and length."""
-        if type(other) is not type(self):
-            return NotImplemented
-        assert isinstance(other, SpaceType)
-        return (self.spacing, self.boundary, self.length) == (other.spacing, other.boundary, other.length)
-
-    def __hash__(self) -> int:
-        """Hash based on spacing, boundary and length."""
-        return hash((type(self), self.spacing, self.boundary, self.length))
+    spacing: float = 1.0
+    boundary: BoundaryCondition = Reflect
+    # Keyword-only, so the positional arguments are spacing and boundary (here and in subclasses).
+    length: int | None = dataclasses.field(default=None, kw_only=True)
 
     def __repr__(self) -> str:
         """Return a round-trippable string representation."""
+        name = type(self).__name__
         if self.length is None:
-            return f"SpaceType(spacing={self.spacing!r}, boundary={self.boundary!r})"
-        return f"SpaceType(spacing={self.spacing!r}, boundary={self.boundary!r}, length={self.length!r})"
+            return f"{name}(spacing={self.spacing!r}, boundary={self.boundary!r})"
+        return f"{name}(spacing={self.spacing!r}, boundary={self.boundary!r}, length={self.length!r})"
 
 
 def declared_length(axis: Axis) -> int | None:
@@ -698,18 +706,21 @@ def refine_axis(first: Axis, second: Axis) -> Axis:
 
     An axis without a type (a plain :class:`Axis`, or a :class:`DomainAxis`
     with ``type=None``) is compatible with any type, which then applies.
-    Two typed axes must have types of the same class whose specified fields
-    agree: ``length`` and ``labels`` may be given on one side only, and the
-    merged type carries both (``SequenceType()`` and
-    ``SequenceType(length=24)`` give ``SequenceType(length=24)``; a
-    ``SetType(length=3)`` and a ``SetType`` with three labels give the
-    labelled type). Every other field (e.g. ``SpaceType``'s ``spacing`` and
-    ``boundary``) must be equal. The result does not depend on argument
-    order.
+    Two typed axes must have types of the same class, or one a subclass of
+    the other, whose specified fields agree: ``length`` and ``labels`` may
+    be given on one side only, and the merged type carries both
+    (``SequenceType()`` and ``SequenceType(length=24)`` give
+    ``SequenceType(length=24)``; a ``SetType(length=3)`` and a ``SetType``
+    with three labels give the labelled type). Every other field (e.g.
+    ``SpaceType``'s ``spacing`` and ``boundary``) must be equal. The merged
+    type is of the more specific class (``SequenceType(length=24)`` and
+    ``TimeType()`` give ``TimeType(length=24)``); fields a subclass adds are
+    unified the same way (see :class:`DomainType`). The result does not
+    depend on argument order.
 
-    Returns whichever of *first* and *second* carries the merged declaration
-    (the refinable fields, ``length`` and ``labels``, are each carried whole
-    by one side, and labels imply the length).
+    Returns whichever of *first* and *second* carries the merged declaration,
+    or a new :class:`DomainAxis` when neither does (e.g. a subclass instance
+    completed with labels its base declares).
 
     Raises
     ------
@@ -734,10 +745,11 @@ def refine_axis(first: Axis, second: Axis) -> Axis:
         )
 
     merged = _refine_types(first_type, second_type, conflict)
-    if merged == first_type:
+    if merged is first_type:
         return first
-    assert merged == second_type
-    return second
+    if merged is second_type:
+        return second
+    return DomainAxis(first.name, type=merged)
 
 
 def replaced_axis(source: Axis, target: Axis) -> Axis:
@@ -774,43 +786,75 @@ def replaced_axis(source: Axis, target: Axis) -> Axis:
         )
 
     merged = _refine_types(source_type, target_type, conflict)
-    return target if merged == target_type else DomainAxis(target.name, type=merged)
+    return target if merged is target_type else DomainAxis(target.name, type=merged)
 
 
 def _refine_types(first: "DomainType", second: "DomainType", conflict: "Callable[[str], ValueError]") -> "DomainType":
-    """Merge two domain types (see :func:`refine_axis`), raising ``conflict(reason)`` if they conflict."""
-    if first is second or first == second:
+    """Unify two domain types (see :func:`refine_axis`), raising ``conflict(reason)`` if they do not unify.
+
+    The class of the result is the more specific of the two classes; each
+    field is unified on its own (:func:`_unify_field`). The result is one of
+    the inputs when it already carries the unified fields, otherwise a new
+    instance built with :func:`dataclasses.replace`, which runs the class's
+    constructor.
+    """
+    if first is second:
         return first
-    if type(first) is not type(second):
-        raise conflict("different kinds of axis")
-    if isinstance(first, SetType):
-        assert isinstance(second, SetType)
-        if first.labels is not None and second.labels is not None:
-            raise conflict("different labels")
-        # Labels set the length, so a length/labels mismatch is a length conflict.
-        length = _refine_length(first.length, second.length, conflict)
-        if first.labels is not None:
+    if not (isinstance(first, _BUILTIN_TYPES) and isinstance(second, _BUILTIN_TYPES)):
+        # A type class outside the vocabulary has no known fields to unify.
+        if first == second:
             return first
-        if second.labels is not None:
-            return second
-        return SetType(length=length)
-    if isinstance(first, SpaceType):
-        assert isinstance(second, SpaceType)
-        if (first.spacing, first.boundary) != (second.spacing, second.boundary):
-            raise conflict("different spacing or boundary")
-        length = _refine_length(first.length, second.length, conflict)
-        return SpaceType(first.spacing, first.boundary, length=length)
-    if isinstance(first, SequenceType):
-        assert isinstance(second, SequenceType)
-        length = _refine_length(first.length, second.length, conflict)
-        return type(first)(length=length)
-    raise conflict("different declarations")
+        raise conflict("different declarations")
+    if isinstance(second, type(first)):
+        specific, general = second, first
+    elif isinstance(first, type(second)):
+        specific, general = first, second
+    else:
+        raise conflict("different kinds of axis")
+    # Fields set by the constructor; the others are derived from them in __post_init__.
+    init_names = [field.name for field in dataclasses.fields(specific) if field.init]  # type: ignore[arg-type]
+    unified = {
+        name: _unify_field(name, getattr(first, name), getattr(second, name), conflict)
+        if hasattr(general, name)
+        else getattr(specific, name)
+        for name in init_names
+    }
+    for candidate in (specific, general):
+        if type(candidate) is type(specific) and all(getattr(candidate, n) == v for n, v in unified.items()):
+            return candidate
+    try:
+        return dataclasses.replace(specific, **unified)  # type: ignore[type-var]
+    except Exception as error:  # a subclass constructor rejecting the unified fields
+        raise conflict(str(error)) from None
 
 
-def _refine_length(first: int | None, second: int | None, conflict: "Callable[[str], ValueError]") -> int | None:
-    if first is not None and second is not None and first != second:
+def _same_type_declaration(first: "DomainType | None", second: "DomainType | None") -> bool:
+    """Whether two axis types declare the same: same class and same constructor fields.
+
+    Unlike ``==``, fields declared with ``compare=False`` count too.
+    """
+    if first is second:
+        return True
+    if type(first) is not type(second) or not isinstance(first, _BUILTIN_TYPES):
+        return first == second
+    names = [field.name for field in dataclasses.fields(first) if field.init]  # type: ignore[arg-type]
+    return all(getattr(first, n) == getattr(second, n) for n in names)
+
+
+def _unify_field(name: str, first: object, second: object, conflict: "Callable[[str], ValueError]") -> object:
+    """Unify one field: ``None`` (unspecified) gives the other value; two values must be equal."""
+    if first is None:
+        return second
+    if second is None or first == second:
+        return first
+    if name == "length":
         raise conflict(f"length {first} against length {second}")
-    return first if first is not None else second
+    if name in ("spacing", "boundary"):
+        raise conflict("different spacing or boundary")
+    raise conflict(f"different {name}")
+
+
+_BUILTIN_TYPES = (SetType, SequenceType)
 
 
 def union_axes(*seqs: Sequence[Axis]) -> tuple[Axis, ...]:

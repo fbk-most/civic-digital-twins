@@ -25,6 +25,10 @@ The breaking changes, by what they affect; each is described under Changed.
 - **Same-name axes with different types** merge by refinement or raise;
   contract fields reject values whose axes are less specifically typed than
   the field's (*Same-name axes*).
+- **`shift`, `roll`, `diff` and `cumulative`** raise on an axis typed
+  `SetType`, whose members have no order (*Axis types*).
+- **Axis types** (`SetType`, `SequenceType`, `TimeType`, `SpaceType`) are
+  immutable, and subclasses must be frozen dataclasses (*Axis types*).
 - **Functions declaring `input_axes`/`output_axes`** receive and return
   their declared axes last, in the declared order, and address them from the
   end (`axis=-1`); their results are checked (*Function axis signatures*).
@@ -61,6 +65,22 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
   give NaN with NumPy's warning; `min`, `max` and `quantile` raise
   `ValueError` naming the node and the axis; shape-preserving operators give
   an empty result.
+
+**Axis types**
+
+- `SetType`, `SequenceType`, `TimeType` and `SpaceType` are frozen
+  dataclasses, and a library can subclass them with
+  `@dataclasses.dataclass(frozen=True)`, adding fields (`None` meaning
+  unspecified), e.g. a set type carrying the network its members belong to.
+  Same-name declarations unify (see *Same-name axes* under Changed): the
+  result is of the more specific class, and each field, added ones
+  included, is unified on its own — an unspecified field takes the other
+  side's value, two values must be equal. The result is one of the
+  declarations or a new instance built with `dataclasses.replace`, and, with
+  single inheritance, does not depend on the order of the declarations,
+  however many meet. Creating an instance of a subclass not declared as a
+  dataclass, or redeclaring a constructor field of a base class with
+  `init=False`, raises `TypeError`.
 
 **Shape classes**
 
@@ -199,9 +219,14 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
 - **Breaking:** axes with the same name and role, declared with different
   types, merge by refinement wherever they meet (operands of a formula, an
   operator's axis argument, `.broadcast()`, the axes of an evaluation): an
-  untyped axis takes the other's type; two types must be of the same class
-  and agree on every field both declare, `length` and `labels` declared on
-  one side applying to both. Conflicting types raise `ValueError` naming the
+  untyped axis takes the other's type; two types must be of the same class,
+  or one a subclass of the other, and agree on every field both declare,
+  `length` and `labels` declared on one side applying to both. The merged
+  type is of the more specific class: `SequenceType(length=24)` and
+  `TimeType()` give `TimeType(length=24)`, so a contract declaring a
+  `SequenceType` axis accepts a `TimeType` value. Types of unrelated classes
+  (`SetType` and `SequenceType`, `TimeType` and `SpaceType`) conflict.
+  Conflicting types raise `ValueError` naming the
   axis and both types. The merge does not depend on operand order; in 0.12.0
   one of the types was kept, depending on the order of the operands.
 - **Breaking:** an `Inputs`/`Outputs`/`Expose` field whose `FIXED_AXES` is
@@ -212,6 +237,17 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
 - A formula's `axes=` more specific than the formula (e.g. labels on an axis
   the formula carries untyped) is attached to the formula through
   `broadcast_to`, so its value carries the declared type.
+
+**Axis types**
+
+- **Breaking:** `shift`, `roll`, `diff` and `cumulative` raise `ValueError`
+  on an axis typed `SetType` (or a subclass), whose members have no order:
+  they follow the order of the positions along the axis. Untyped axes and
+  the `SequenceType` family (`TimeType`, `SpaceType`) are ordered. In 0.12.0
+  they ran on any axis.
+- **Breaking:** `SetType`, `SequenceType`, `TimeType` and `SpaceType`
+  instances are immutable: assigning an attribute raises
+  `dataclasses.FrozenInstanceError`.
 
 **Function axis signatures**
 
@@ -353,6 +389,10 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
   `PartitionedEnsemble` sampled a `CategoricalIndex` from the model's
   probabilities, ignoring the scenario's `dict` and `list` overrides; they
   sample from the scenario's.
+- Merging two declarations of an axis typed with a `SetType` subclass, one
+  without a length and one with, raised a bare `AssertionError`, and a
+  `SequenceType` or `SpaceType` subclass lost its added state; declarations
+  unify field by field (see *Axis types* under Added).
 - An index or array node whose `axes=` listed an axis twice
   (`Index("m", np.ones((4, 4)), axes=(NODE, NODE))`) was accepted, and its
   evaluation failed with an unrelated NumPy error. It raises `ValueError`

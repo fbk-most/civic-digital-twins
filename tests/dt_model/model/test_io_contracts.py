@@ -1134,9 +1134,47 @@ def test_field_with_conflicting_axis_type_is_rejected():
     class Inputs:
         field: TimeseriesIndex
 
-    other = Index("other", np.array([1.0, 2.0]), axes=(DomainAxis("time", type=SequenceType()),))
+    other = Index("other", np.array([1.0, 2.0]), axes=(DomainAxis("time", type=SetType()),))
     with pytest.raises(ValueError, match=r"axis 'time' is declared with conflicting types"):
         Inputs(field=other)  # type: ignore[arg-type]
+
+
+def test_field_rejects_a_value_of_the_base_class():
+    """A TimeType field rejects a value whose axis is only a SequenceType: the contract is more specific."""
+
+    @inputs
+    class Inputs:
+        field: TimeseriesIndex
+
+    other = Index("other", np.array([1.0, 2.0]), axes=(DomainAxis("time", type=SequenceType()),))
+    with pytest.raises(ValueError, match=r"requires axis 'time' typed TimeType\(\), but the value's axis is typed"):
+        Inputs(field=other)  # type: ignore[arg-type]
+
+
+def test_field_accepts_a_value_of_a_subclass():
+    """A SequenceType field accepts a value whose axis is a TimeType, and a SetType field a SetType subclass."""
+
+    @dataclasses.dataclass(frozen=True)
+    class Members(SetType):
+        pass
+
+    sequence = DomainAxis("time", type=SequenceType())
+    members = DomainAxis("zone", type=SetType())
+
+    class SequenceIndex(Index, axes=(sequence,)): ...
+
+    class MembersIndex(Index, axes=(members,)): ...
+
+    @inputs
+    class Inputs:
+        series: SequenceIndex
+        zones: MembersIndex
+
+    series = Index("series", np.zeros(3), axes=(TIME_AXIS,))
+    zones = Index("zones", np.zeros(2), axes=(DomainAxis("zone", type=Members(length=2)),))
+    checked = Inputs(series=series, zones=zones)  # type: ignore[arg-type]
+    assert checked.series is series
+    assert checked.zones is zones
 
 
 def test_list_and_dict_fields_check_each_element_type():

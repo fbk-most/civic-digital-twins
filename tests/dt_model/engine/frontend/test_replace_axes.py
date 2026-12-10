@@ -9,7 +9,6 @@ from civic_digital_twins.dt_model.axes import (
     PARAMETER,
     Axis,
     DomainAxis,
-    SequenceType,
     SetType,
     TimeType,
     replaced_axis,
@@ -132,7 +131,7 @@ class TestReplaceAxesNode:
     def test_conflicting_types_raise(self):
         """The types of a pair must merge."""
         with pytest.raises(ValueError, match=r"cannot be replaced by axis 'n'.*different kinds of axis"):
-            _over(LOCAL_TIME).replace_axis(LOCAL_TIME, DomainAxis("n", type=SequenceType()))
+            _over(LOCAL_TIME).replace_axis(LOCAL_TIME, DomainAxis("n", type=SetType()))
 
     def test_source_conflicting_with_the_carried_axis_raises(self):
         """The source argument and the axis the value carries name one axis, so their types must merge."""
