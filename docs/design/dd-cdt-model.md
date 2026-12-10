@@ -650,6 +650,50 @@ maturity = Index("maturity", maturity_years.take(species, axis=SPECIES), axes=(T
 - `graph.take(table, codes, axis)` is the same operation in the `graph`
   helpers.
 
+### Adding up entity values into the members of an axis
+
+`values.group_sum(codes, axis=...)` goes the other way: it adds up each
+entity's value into the member of `axis` its code names. Here the flow on
+each edge, per mode, is added up into the node the edge ends at:
+
+```python
+NODE = DomainAxis("node", type=SetType(labels=("a", "b", "c", "d")))
+EDGE = DomainAxis("edge", type=SetType(length=3))
+MODE = DomainAxis("mode", type=SetType(labels=("car", "bike")))
+
+flow = ConstIndex("flow", np.array([[10.0, 1.0], [20.0, 2.0], [5.0, 3.0]]), axes=(EDGE, MODE))
+target = ConstIndex("target", np.array(["b", "c", "b"]), axes=(EDGE,))
+inflow = Index("inflow", flow.group_sum(target, axis=NODE), axes=(NODE, MODE))
+```
+
+- The result carries the axes of the values and of the codes, with the
+  axes added up along replaced by `axis`: flows over `(edge, mode)` give
+  inflows over `(node, mode)`. A member no code names gets 0.
+- `over=` lists the axes of the codes to add up along. It may be omitted
+  when the codes carry a single DOMAIN axis, as above. Codes over
+  `(edge, time)` with `over=EDGE` give a result that varies along `time`.
+- `axis` must declare its length (`length=` or `labels=`), or `group_sum`
+  raises `ValueError`: the length of the result comes from the axis, not
+  from the data. The values and the codes must not carry `axis`.
+- The codes follow the rules of `take`: labels on an axis that declares
+  labels, integer positions otherwise; constant codes are checked when
+  `group_sum` is called, codes computed by the model when they are
+  evaluated. Neither the values nor the codes carry `axis`, so the
+  declaration of `axis` passed to `group_sum` decides whether the codes are
+  labels; pass the axis as the model declares it. Values and codes broadcast 
+  as elsewhere, so values or codes that vary along the ensemble or a 
+  parameter work.
+- A value that does not vary along the entities is added once per entity:
+  `graph.group_sum(1, target, NODE)` counts the edges ending at each node.
+  The sum has the dtype `numpy.sum` gives (booleans add up to integers).
+- The groups are the members of a declared axis, not discovered from the
+  data: this is not a group-by. Array libraries call the operation
+  `segment_sum` or `scatter_add`. The same values come from a one-hot index
+  over `(edge, node)`, multiplied by the values and summed over `edge`;
+  `group_sum` needs no one-hot input.
+- `graph.group_sum(values, codes, axis, over=...)` is the same operation in
+  the `graph` helpers.
+
 ## Model
 
 [`model/model.py`](../../civic_digital_twins/dt_model/model/model.py)

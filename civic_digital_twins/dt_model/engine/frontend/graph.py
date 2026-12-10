@@ -197,6 +197,7 @@ from ...axes import (
     _same_type_declaration,
     declared_labels,
     declared_length,
+    filter_by_role,
     refine_axis,
     replaced_axis,
     union_axes,
@@ -592,6 +593,15 @@ class Node[T]:
         See :class:`take`.
         """
         return take(self, codes, axis)
+
+    def group_sum(
+        self, codes: Node | HasNode | Scalar, axis: Axis, *, over: Axis | Sequence[Axis] | None = None
+    ) -> Node[T]:
+        """Return a node adding up this node's value into the members of *axis* that *codes* name.
+
+        See :class:`group_sum`.
+        """
+        return group_sum(self, codes, axis, over=over)
 
 
 @runtime_checkable
@@ -1832,13 +1842,15 @@ class replace_axes[T](Node[T]):
         return f"n{self.id} = graph.replace_axes(node=n{self.node.id}, mapping={mapping}, name='{self.name}')"
 
 
-def take_positions(codes: ArrayLike, name: str, labels: Sequence[str] | None, length: int | None) -> np.ndarray:
+def take_positions(
+    codes: ArrayLike, name: str, labels: Sequence[str] | None, length: int | None, *, operation: str = "take"
+) -> np.ndarray:
     """Return the positions along axis *name* that *codes* name, as an integer array of the same shape.
 
     On an axis that declares *labels* (``SetType(labels=...)``), the codes
     are labels; on any other axis (*labels* ``None``), integer positions
     from 0. *length* is the axis's length, when known, to check positions
-    against.
+    against. *operation* names the operator in error messages.
 
     Raises
     ------
@@ -1851,21 +1863,22 @@ def take_positions(codes: ArrayLike, name: str, labels: Sequence[str] | None, le
     if labels is not None:
         if arr.size and not all(isinstance(code, str) for code in arr.flat):
             raise ValueError(
-                f"take: axis {name!r} declares labels {list(labels)}, so its codes are labels; got {arr.dtype} codes."
+                f"{operation}: axis {name!r} declares labels {list(labels)}, so its codes are labels; "
+                f"got {arr.dtype} codes."
             )
         unknown = sorted({str(code) for code in arr.flat} - set(labels))
         if unknown:
-            raise ValueError(f"take: codes {unknown} are not labels of axis {name!r} (labels: {list(labels)}).")
+            raise ValueError(f"{operation}: codes {unknown} are not labels of axis {name!r} (labels: {list(labels)}).")
         index = {label: i for i, label in enumerate(labels)}
         return np.vectorize(index.__getitem__, otypes=[np.intp])(arr) if arr.size else arr.astype(np.intp)
-    if arr.dtype.kind not in "iu":
+    if arr.size and arr.dtype.kind not in "iu":
         raise ValueError(
-            f"take: axis {name!r} declares no labels, so its codes are integer positions; got {arr.dtype} codes."
+            f"{operation}: axis {name!r} declares no labels, so its codes are integer positions; got {arr.dtype} codes."
         )
     outside = sorted({int(code) for code in arr.flat if code < 0 or (length is not None and code >= length)})
     if outside:
-        bound = f"0 to {length - 1}" if length is not None else "0 or more"
-        raise ValueError(f"take: positions {outside} are outside axis {name!r} ({bound}).")
+        bound = "0 or more" if length is None else "it has no members" if length == 0 else f"0 to {length - 1}"
+        raise ValueError(f"{operation}: positions {outside} are outside axis {name!r} ({bound}).")
     return arr.astype(np.intp)
 
 
@@ -1939,6 +1952,134 @@ class take[T](Node[T]):
         return (
             f"n{self.id} = graph.take(node=n{self.node.id}, codes=n{self.codes.id}, axis={self.axis!r}, "
             f"name='{self.name}')"
+        )
+
+
+class group_sum[T](Node[T]):
+    """Adds up a node's value into the members of an axis that a second node names: a segment sum.
+
+    The mirror of :class:`take`: each entity's value is added into the
+    member its code names. With *node* the flow on each edge, over
+    ``(EDGE, MODE)``, and *codes* the node each edge ends at, over ``EDGE``,
+    the result is the inflow of each node, over ``(NODE, MODE)``. A member
+    that no code names gets 0.
+
+    The groups are the members of *axis*, declared in advance, not
+    discovered from the data: this is not a group-by. Array libraries call
+    the operation ``segment_sum`` or ``scatter_add``.
+
+    *over* lists the axes of *codes* to add up along: the entities. It may
+    be omitted when *codes* carries a single DOMAIN axis. The result carries
+    the axes of *node* and *codes*, with the axes in *over* replaced by
+    *axis*; other dimensions broadcast as usual, and a value that does not
+    carry an axis in *over* is added once per position along it.
+
+    On an axis that declares labels (``SetType(labels=...)``), the codes are
+    labels; on any other axis, integer positions from 0. Neither the values
+    nor the codes carry *axis*, so the declaration of *axis* passed here
+    decides which. Constant codes are checked when the node is created,
+    others when it is evaluated.
+
+    Args:
+        node: The values to add up; a value not carrying *axis*. A scalar
+            is added once per entity.
+        codes: The member of *axis* each value is added into, as labels or
+            integers; a value carrying the axes in *over* and not *axis*.
+        axis: The DOMAIN axis whose members receive the sums. It must
+            declare its length (``length=`` or ``labels=``).
+        over: The DOMAIN axes of *codes* to add up along.
+        name: Optional node name for debugging.
+
+    Raises
+    ------
+    ValueError
+        If *axis* is not a DOMAIN axis, declares no length, or is carried by
+        *node* or *codes*; if *over* is omitted and *codes* does not carry
+        exactly one DOMAIN axis; if an axis in *over* is not a DOMAIN axis
+        carried by *codes*, or is listed twice; if the axes of *node*,
+        *codes* and *over* conflict in type; or if constant codes are
+        invalid (:func:`take_positions`).
+    """
+
+    def __init__(
+        self,
+        node: Node[T] | HasNode[T] | Scalar,
+        codes: Node | HasNode | Scalar,
+        axis: Axis,
+        over: Axis | Sequence[Axis] | None = None,
+        name: str = "",
+    ) -> None:
+        super().__init__(name)
+        node = ensure_node(node)
+        codes = ensure_node(codes)
+        if axis.role != DOMAIN:
+            raise ValueError(f"group_sum: only DOMAIN axes can receive the sums; {axis!r} is a {axis.role} axis.")
+        length = declared_length(axis)
+        if length is None:
+            raise ValueError(
+                f"group_sum: axis {axis.name!r} declares no length, so the result cannot be sized; "
+                f"declare it, e.g. with SetType(length=...) or SetType(labels=...)."
+            )
+        if axis in node.output_axes:
+            raise ValueError(f"group_sum: the values carry axis {axis.name!r}, which they are added up into.")
+        if axis in codes.output_axes:
+            raise ValueError(f"group_sum: the codes carry axis {axis.name!r}, which they name members of.")
+        coded = filter_by_role(codes.output_axes, DOMAIN)
+        if over is None:
+            if not coded:
+                raise ValueError(
+                    "group_sum: the codes carry no DOMAIN axis to add up along; "
+                    "they must vary along the entities whose values they group."
+                )
+            if len(coded) != 1:
+                raise ValueError(
+                    f"group_sum: the codes carry DOMAIN axes {_axis_names(coded)}; "
+                    f"name the axes to add up along with over=."
+                )
+            over = coded
+        elif isinstance(over, Axis):
+            over = (over,)
+        over = tuple(over)
+        if not all(isinstance(ax, Axis) for ax in over):
+            raise TypeError(f"group_sum: over= takes an axis or a sequence of axes; got {over!r}.")
+        if not over:
+            raise ValueError("group_sum: over= lists no axis to add up along.")
+        if len(set(over)) != len(over):
+            raise ValueError(f"group_sum: over={_axis_names(over)} lists an axis more than once.")
+        for ax in over:
+            if ax.role != DOMAIN:
+                raise ValueError(f"group_sum: only DOMAIN axes can be added up along; {ax!r} is a {ax.role} axis.")
+            if ax not in codes.output_axes:
+                raise ValueError(
+                    f"group_sum: the codes do not carry axis {ax.name!r} (they carry {_axis_names(coded)})."
+                )
+        merged = union_axes(node.output_axes, codes.output_axes, over)
+        position = min(merged.index(ax) for ax in over)
+        self.node = node
+        self.codes = codes
+        self.axis = axis
+        self.over = tuple(merged[merged.index(ax)] for ax in over)
+        kept = [ax for ax in merged if ax not in over]
+        kept.insert(sum(1 for ax in merged[:position] if ax not in over), axis)
+        self._output_axes = tuple(kept)
+        if isinstance(codes, array_constant):
+            take_positions(codes.values, axis.name, declared_labels(axis), length, operation="group_sum")
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis receiving the sums and the axes added up along."""
+        return (self.axis, *self.over)
+
+    @functools.cached_property
+    def output_axes(self) -> tuple[Axis, ...]:
+        """Return the axes of the values and codes, the axes added up along replaced by the receiving axis."""
+        return self._output_axes
+
+    def __repr__(self) -> str:
+        """Return a round-trippable SSA representation of the node."""
+        return (
+            f"n{self.id} = graph.group_sum(node=n{self.node.id}, codes=n{self.codes.id}, axis={self.axis!r}, "
+            f"over={self.over!r}, name='{self.name}')"
         )
 
 

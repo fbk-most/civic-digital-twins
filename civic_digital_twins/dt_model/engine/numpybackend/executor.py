@@ -25,7 +25,15 @@ from typing import (
 
 import numpy as np
 
-from ...axes import DOMAIN, Axis, declared_labels, domain_axis_position, filter_by_role, validate_axis_extent
+from ...axes import (
+    DOMAIN,
+    Axis,
+    declared_labels,
+    declared_length,
+    domain_axis_position,
+    filter_by_role,
+    validate_axis_extent,
+)
 from .. import compileflags
 from ..frontend import graph
 from . import kernels, numpy_ast
@@ -916,6 +924,36 @@ def _eval_take(state: State, node: graph.Node) -> np.ndarray:
     )
 
 
+def _eval_group_sum(state: State, node: graph.Node) -> np.ndarray:
+    """Evaluate a group_sum node: add up the values into the positions the codes name.
+
+    The values and the codes are expanded to full extent along the axes
+    added up along first (:func:`_expand_to_extent`), so that every position
+    is counted.
+    """
+    node = cast(graph.group_sum, node)
+    try:
+        position = domain_axis_position(state.domain_axes, node.axis)
+        over = tuple(domain_axis_position(state.domain_axes, ax) for ax in node.over)
+    except ValueError:
+        raise UnsupportedOperation(
+            f"executor: numpybackend only supports axis operations along this evaluation's DOMAIN axes "
+            f"{[ax.name for ax in state.domain_axes]}; got {(node.axis, *node.over)!r}"
+        ) from None
+    values = _expand_to_extent(state, state.get_node_value(node.node), over)
+    codes = _expand_to_extent(state, state.get_node_value(node.codes), over)
+    return kernels.group_sum(
+        values,
+        codes,
+        axis=position,
+        over=over,
+        length=cast(int, declared_length(node.axis)),
+        name=node.axis.name,
+        labels=declared_labels(node.axis),
+        n_domain=len(state.domain_axes),
+    )
+
+
 def _eval_broadcast_to(state: State, node: graph.Node) -> np.ndarray:
     """Evaluate a broadcast_to node as a pure passthrough.
 
@@ -1131,6 +1169,7 @@ _evaluators: tuple[tuple[type[graph.Node], _EvaluatorFunc], ...] = (
     (graph.broadcast_to, _eval_broadcast_to),
     (graph.replace_axes, _eval_replace_axes),
     (graph.take, _eval_take),
+    (graph.group_sum, _eval_group_sum),
     (graph.function_call, _eval_function),
 )
 

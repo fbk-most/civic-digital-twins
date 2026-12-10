@@ -130,6 +130,7 @@ class TestConstantCodes:
             pytest.param(SPECIES, ["lime", "oak", "lime"], id="labels"),
             pytest.param(KIND, [4, 0, 4], id="positions-without-length"),
             pytest.param(SPECIES, np.array([], dtype=str), id="empty"),
+            pytest.param(KIND, np.array([]), id="empty-float"),
         ],
     )
     def test_valid_codes(self, axis, codes):

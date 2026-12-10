@@ -834,6 +834,41 @@ def _demo_take() -> None:
     np.testing.assert_array_equal(result.expected(model.outputs.maturity).values, [25.0, 40.0, 25.0, 30.0])
 
 
+def _demo_group_sum() -> None:
+    """Block: group_sum adds up each edge's flow into the node it ends at."""
+    import numpy as np
+
+    from civic_digital_twins.dt_model import Evaluation, Index, Scenario, define, inputs, outputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType
+
+    NODE = DomainAxis("node", type=SetType(labels=("a", "b", "c", "d")))
+    EDGE = DomainAxis("edge", type=SetType(length=3))
+    MODE = DomainAxis("mode", type=SetType(labels=("car", "bike")))
+
+    @define("Network")
+    class Network(Model):
+        @inputs
+        class Inputs:
+            pass
+
+        @outputs
+        class Outputs:
+            inflow: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            flow = ConstIndex("flow", np.array([[10.0, 1.0], [20.0, 2.0], [5.0, 3.0]]), axes=(EDGE, MODE))
+            target = ConstIndex("target", np.array(["b", "c", "b"]), axes=(EDGE,))
+            inflow = Index("inflow", flow.group_sum(target, axis=NODE), axes=(NODE, MODE))
+            return Network.Outputs(inflow=inflow)
+
+    model = Network(inputs=Network.Inputs())
+    result = Evaluation(Scenario(model)).evaluate()
+    np.testing.assert_array_equal(
+        result.expected(model.outputs.inflow, axes=("node", "mode")).values,
+        [[0.0, 0.0], [15.0, 4.0], [20.0, 2.0], [0.0, 0.0]],
+    )
+
+
 # ---------------------------------------------------------------------------
 # Block: dd-cdt-model.md — Evaluation: Reading results
 # ---------------------------------------------------------------------------
@@ -905,6 +940,7 @@ _demo_shape_classes()
 _demo_inline_shapes()
 _demo_replace_axis()
 _demo_take()
+_demo_group_sum()
 _demo_custom_axis_type()
 _demo_05_recommended_api()
 _demo_config_routing()

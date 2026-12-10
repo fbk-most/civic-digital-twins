@@ -151,7 +151,7 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
   none. The graph node is `graph.replace_axes`; the NumPy backend evaluates
   it as a transposed view (`kernels.replace_axes`).
 
-**Per-entity lookup**
+**Per-entity lookup and group sums**
 
 - `take(codes, axis)` on `GenericIndex` and `graph.Node`, and
   `graph.take(table, codes, axis)` — reads a table over a category axis at
@@ -164,6 +164,16 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
   called for constant codes and when evaluated otherwise. The graph node is
   `graph.take`; the NumPy backend evaluates it with `np.take_along_axis`
   (`kernels.take`).
+- `group_sum(codes, axis, over=...)` on `GenericIndex` and `graph.Node`, and
+  `graph.group_sum(values, codes, axis, over=...)` — adds up each entity's
+  value into the member of `axis` its code names:
+  `flow.group_sum(target, axis=NODE)`, with `flow` over `(EDGE, MODE)` and
+  `target` over `EDGE`, gives the inflow of each node over `(NODE, MODE)`.
+  A member no code names gets 0. `over=` lists the axes of the codes to add
+  up along, and may be omitted when the codes carry one DOMAIN axis. `axis`
+  must declare its length. Codes follow the rules of `take`. The graph node
+  is `graph.group_sum`; the NumPy backend evaluates it with `np.add.at`
+  (`kernels.group_sum`).
 
 **Other additions**
 
