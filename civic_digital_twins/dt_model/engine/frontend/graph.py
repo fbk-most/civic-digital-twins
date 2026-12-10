@@ -1847,7 +1847,7 @@ def take_positions(
 ) -> np.ndarray:
     """Return the positions along axis *name* that *codes* name, as an integer array of the same shape.
 
-    On an axis that declares *labels* (``SetType(labels=...)``), the codes
+    On an axis that declares *labels* (e.g. ``SetType(labels=...)``), the codes
     are labels; on any other axis (*labels* ``None``), integer positions
     from 0. *length* is the axis's length, when known, to check positions
     against. *operation* names the operator in error messages.
@@ -1893,7 +1893,7 @@ class take[T](Node[T]):
     *codes*: a table over ``(SPECIES, TIME)`` gives a result over
     ``(TREE, TIME)``. Other dimensions broadcast as usual.
 
-    On an axis that declares labels (``SetType(labels=...)``), the codes are
+    On an axis that declares labels (e.g. ``SetType(labels=...)``), the codes are
     labels; on any other axis, integer positions from 0. Constant codes are
     checked when the node is created, others when it is evaluated.
 
@@ -1974,7 +1974,7 @@ class group_sum[T](Node[T]):
     *axis*; other dimensions broadcast as usual, and a value that does not
     carry an axis in *over* is added once per position along it.
 
-    On an axis that declares labels (``SetType(labels=...)``), the codes are
+    On an axis that declares labels (e.g. ``SetType(labels=...)``), the codes are
     labels; on any other axis, integer positions from 0. Neither the values
     nor the codes carry *axis*, so the declaration of *axis* passed here
     decides which. Constant codes are checked when the node is created,

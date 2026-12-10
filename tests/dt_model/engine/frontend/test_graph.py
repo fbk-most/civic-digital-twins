@@ -1289,15 +1289,12 @@ def test_operator_axis_conflicting_with_the_operand_raises():
         graph.laplacian(node, (other,), (1.0,), (Reflect,))
 
 
-@pytest.mark.xfail(
-    reason="shift, roll, diff and cumulative require an ordered axis, and only SetType axes carry labels", strict=True
-)
 def test_operator_axis_compatible_with_the_operand_is_accepted():
     """An untyped or less specific operator axis names the operand's axis."""
-    zone = DomainAxis("zone", type=SetType(labels=("n", "s")))
-    node = graph.array_placeholder("load", axes=(zone,))
-    assert node.sum(Axis("zone", DOMAIN)).output_axes == ()
-    assert node.shift(DomainAxis("zone", type=SetType(length=2))).output_axes == (zone,)
+    year = DomainAxis("year", type=SequenceType(labels=("2025", "2026")))
+    node = graph.array_placeholder("load", axes=(year,))
+    assert node.sum(Axis("year", DOMAIN)).output_axes == ()
+    assert node.shift(DomainAxis("year", type=SequenceType(length=2))).output_axes == (year,)
 
 
 def test_binary_op_merges_same_name_axis_types_whatever_the_order():

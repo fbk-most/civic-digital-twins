@@ -46,13 +46,16 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
 
 **Axis lengths**
 
-- Every domain type declares an optional static `length`:
-  `SequenceType(length=)`, `TimeType(length=)`,
-  `SpaceType(spacing, boundary, length=)`, and `SetType(length=, labels=)`.
-  `labels` names the members of a set axis, one per position (distinct,
-  non-empty strings), and sets its length; results can be selected by
-  label on such an axis (see *Result readers*). Arrays carrying an axis
-  with a declared length must have that size or 1 along it.
+- Every domain type declares an optional `length` and optional `labels`:
+  `SetType(length=, labels=)`, `SequenceType(length=, labels=)`,
+  `TimeType(length=, labels=)`, and
+  `SpaceType(spacing, boundary, length=, labels=)`. `labels` names the
+  positions of the axis, in order (distinct, non-empty strings), and sets
+  its length; results can be selected by label on such an axis (see
+  *Result readers*). On an ordered axis, `shift`, `roll`, `diff` and
+  `cumulative` move values between positions and the labels stay in place.
+  Arrays carrying an axis with a declared length must have that size or 1
+  along it.
 - **One length per axis per evaluation**, resolved before the evaluation
   runs: the axis's declared length, otherwise the common size of the values
   carrying it (other than 1), otherwise 1. `executor.State.domain_extents`

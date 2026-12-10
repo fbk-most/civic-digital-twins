@@ -42,7 +42,8 @@ class LabeledArray:
 
     Notes
     -----
-    A dimension whose axis is typed ``SetType(labels=...)``, and whose size
+    A dimension whose axis declares labels (``SetType(labels=...)``,
+    ``TimeType(labels=...)``, ...), and whose size
     equals the number of labels, carries those labels (:attr:`labels`) and
     can be selected by label or by a list of labels (:meth:`sel`). Every
     dimension can be selected by position (:meth:`isel`). Selections that

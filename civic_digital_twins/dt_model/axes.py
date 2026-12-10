@@ -3,8 +3,8 @@
 An axis is identified by its name and role (``DOMAIN``, ``PARAMETER``,
 ``ENSEMBLE``). A ``DomainAxis`` also carries a domain type (``SetType``,
 ``SequenceType``, ``TimeType``, ``SpaceType``), which gates the per-axis
-operators and may declare the axis's ``length`` and, for a ``SetType``, its
-``labels``. Same-name axes merge by refinement (``refine_axis``);
+operators and may declare the axis's ``length`` and ``labels``.
+Same-name axes merge by refinement (``refine_axis``);
 ``replaced_axis`` gives the axis a value carries after moving between axes;
 ``union_axes`` and ``filter_by_role`` combine and select axis tuples.
 
@@ -121,8 +121,8 @@ class DomainAxis(Axis):
     runtime ``size`` stays off the axis: an axis identifies a dimension, while
     its evaluated extent is a per-result concern that lives in the execution
     layout. Set and sequence-like types may still carry an optional declared
-    ``length`` as a static modeling constraint, and set types may name their
-    members with ``labels``.
+    ``length`` as a static modeling constraint, and name their positions
+    with ``labels``.
 
     Identity is load-bearing and inherited unchanged from :class:`Axis`:
     equality and hashing stay on ``(name, role)`` only. ``type`` is
@@ -166,11 +166,12 @@ class DomainType(Protocol):
 
     - unordered sets, :class:`SetType`: reductions and selection, by label
       when the type declares labels;
-    - ordered axes, :class:`SequenceType`: adds ``shift``/``roll``/``diff``/
-      ``cumulative``, which follow the order of the positions and raise on
-      a ``SetType`` axis. It is specialised by :class:`TimeType` (calendar
-      time, currently a plain marker) and :class:`SpaceType` (a metric and a
-      boundary condition, gating ``gradient``/``laplacian``).
+    - ordered axes, :class:`SequenceType`: selection as for sets, and
+      ``shift``/``roll``/``diff``/``cumulative``, which follow the order of
+      the positions and raise on a ``SetType`` axis.
+      It is specialised by :class:`TimeType` (calendar time, currently
+      a plain marker) and :class:`SpaceType` (a metric and a boundary
+      condition, gating ``gradient``/``laplacian``).
 
     A set is not a sequence, and a sequence is not a set. An untyped
     (``type=None``) :class:`DomainAxis` is ordered, as with
@@ -224,6 +225,29 @@ def _require_dataclass_subclass(domain_type: object) -> None:
             )
 
 
+def _normalise_length_and_labels(domain_type: "SetType | SequenceType") -> None:
+    """Validate the *length* and *labels* fields of *domain_type*, store labels as a tuple and the length they set."""
+    name = type(domain_type).__name__
+    length, labels = domain_type.length, domain_type.labels
+    if labels is not None:
+        labels = tuple(labels)
+        non_str = [label for label in labels if not isinstance(label, str)]
+        if non_str:
+            raise TypeError(f"{name} labels must be strings; got {non_str!r}.")
+        if "" in labels:
+            raise ValueError(f"{name} labels must be non-empty strings; got ''.")
+        duplicates = sorted(label for label, count in Counter(labels).items() if count > 1)
+        if duplicates:
+            raise ValueError(f"{name} labels must be distinct; duplicated: {duplicates!r}.")
+        if length is not None and length != len(labels):
+            raise ValueError(f"{name} length={length!r} does not match the {len(labels)} labels given.")
+        length = len(labels)
+    if length is not None and length < 0:
+        raise ValueError(f"{name} length must not be negative; got {length!r}.")
+    object.__setattr__(domain_type, "length", length)
+    object.__setattr__(domain_type, "labels", labels)
+
+
 def _validate_declared_extent(length: int | None, *, size: int, axis_name: str) -> None:
     """Raise unless *size* is ``1`` or the declared *length* (anything goes when ``None``)."""
     if length is None or size in {1, length}:
@@ -269,24 +293,7 @@ class SetType:
     def __post_init__(self) -> None:
         """Validate the labels and the length, and set the length from the labels."""
         _require_dataclass_subclass(self)
-        length, labels = self.length, self.labels
-        if labels is not None:
-            labels = tuple(labels)
-            non_str = [label for label in labels if not isinstance(label, str)]
-            if non_str:
-                raise TypeError(f"SetType labels must be strings; got {non_str!r}.")
-            if "" in labels:
-                raise ValueError("SetType labels must be non-empty strings; got ''.")
-            duplicates = sorted(label for label, count in Counter(labels).items() if count > 1)
-            if duplicates:
-                raise ValueError(f"SetType labels must be distinct; duplicated: {duplicates!r}.")
-            if length is not None and length != len(labels):
-                raise ValueError(f"SetType length={length!r} does not match the {len(labels)} labels given.")
-            length = len(labels)
-        if length is not None and length < 0:
-            raise ValueError(f"SetType length must not be negative; got {length!r}.")
-        object.__setattr__(self, "length", length)
-        object.__setattr__(self, "labels", labels)
+        _normalise_length_and_labels(self)
 
     def validate_extent(self, *, size: int, axis_name: str) -> None:
         """Validate that *size* is ``1`` or the declared length (when there is one)."""
@@ -313,15 +320,29 @@ class SequenceType:
         ``None`` leaves the extent unconstrained. When set, evaluators may
         validate that arrays carrying this axis have either this length or
         ``1`` (broadcast singleton) along it.
+    labels:
+        Optional names of the positions, in order (e.g. ``("2024", "2025",
+        "2026")``), as for :class:`SetType`: they declare the length and
+        allow results to be selected by label. ``shift``, ``roll``, ``diff``
+        and ``cumulative`` move values between positions; the labels name
+        the positions and stay in place.
+
+    Raises
+    ------
+    ValueError
+        If *length* is negative, *labels* has duplicates or an empty string,
+        or both are given and ``len(labels) != length``.
+    TypeError
+        If a label is not a string.
     """
 
     length: int | None = None
+    labels: Sequence[str] | None = None
 
     def __post_init__(self) -> None:
-        """Validate the length."""
+        """Validate the labels and the length, and set the length from the labels."""
         _require_dataclass_subclass(self)
-        if self.length is not None and self.length < 0:
-            raise ValueError(f"{type(self).__name__} length must not be negative; got {self.length!r}.")
+        _normalise_length_and_labels(self)
 
     def validate_extent(self, *, size: int, axis_name: str) -> None:
         """Validate that *size* is compatible with this axis type.
@@ -334,6 +355,8 @@ class SequenceType:
     def __repr__(self) -> str:
         """Return a round-trippable string representation."""
         name = type(self).__name__
+        if self.labels is not None:
+            return f"{name}(labels={self.labels!r})"
         return f"{name}()" if self.length is None else f"{name}(length={self.length!r})"
 
 
@@ -345,6 +368,8 @@ class TimeType(SequenceType):
     ----------
     length:
         Optional declared time-axis length.
+    labels:
+        Optional names of the time steps, in order (e.g. ``("2024", "2025")``).
 
     Notes
     -----
@@ -533,19 +558,25 @@ class SpaceType(SequenceType):
         (``Neumann(0.0)``, zero-flux / "reflecting").
     length:
         Optional declared axis length.
+    labels:
+        Optional names of the grid points, in order.
     """
 
     spacing: float = 1.0
     boundary: BoundaryCondition = Reflect
     # Keyword-only, so the positional arguments are spacing and boundary (here and in subclasses).
     length: int | None = dataclasses.field(default=None, kw_only=True)
+    labels: Sequence[str] | None = dataclasses.field(default=None, kw_only=True)
 
     def __repr__(self) -> str:
         """Return a round-trippable string representation."""
         name = type(self).__name__
+        head = f"{name}(spacing={self.spacing!r}, boundary={self.boundary!r}"
+        if self.labels is not None:
+            return f"{head}, labels={self.labels!r})"
         if self.length is None:
-            return f"{name}(spacing={self.spacing!r}, boundary={self.boundary!r})"
-        return f"{name}(spacing={self.spacing!r}, boundary={self.boundary!r}, length={self.length!r})"
+            return f"{head})"
+        return f"{head}, length={self.length!r})"
 
 
 def declared_length(axis: Axis) -> int | None:
@@ -561,7 +592,8 @@ def declared_length(axis: Axis) -> int | None:
 def declared_labels(axis: Axis) -> tuple[str, ...] | None:
     """Return the member labels *axis* declares through its type, or ``None``.
 
-    Only axes typed ``SetType(labels=...)`` declare labels.
+    Axes typed ``SetType(labels=...)`` or ``SequenceType(labels=...)`` (and
+    its subclasses) declare labels.
     """
     return getattr(getattr(axis, "type", None), "labels", None)
 
