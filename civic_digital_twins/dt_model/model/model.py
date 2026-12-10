@@ -886,7 +886,7 @@ def _iter_node_deps(node: graph.Node) -> list[graph.Node]:
         return [node.node, node.codes]
     if isinstance(node, graph.function_call):
         return list(node.args) + list(node.kwargs.values())
-    # Leaf nodes: constant, placeholder, array_constant, array_placeholder.
+    # Leaf nodes: constant, placeholder, array_constant, array_placeholder, positions.
     return []
 
 

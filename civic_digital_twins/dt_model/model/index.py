@@ -531,8 +531,10 @@ class GenericIndex(ABC):
             maturity = Index("maturity", maturity_years.take(species, axis=SPECIES), axes=(TREE,))
 
         On an axis that declares labels, the codes are labels; on any other
-        axis, integer positions from 0. Constant codes are checked here,
-        others when evaluated.
+        axis, integer positions from 0. The labels are the evaluation's, so
+        this index may carry the axis generic. Constant codes are checked
+        here as far as the evaluation cannot change, and every code when
+        evaluated.
 
         See :class:`~..engine.frontend.graph.take`.
         """
@@ -558,11 +560,12 @@ class GenericIndex(ABC):
             target = ConstIndex("target", np.array(["b", "c", "b"]), axes=(EDGE,))
             inflow = Index("inflow", flow.group_sum(target, axis=NODE), axes=(NODE,))  # [0, 15, 20]
 
-        *axis* must declare its length; a member no code names gets 0.
-        *over* lists the axes of *codes* to add up along, and may be omitted
-        when *codes* carries a single DOMAIN axis. If the *axis* passed here
-        declares labels, the codes are labels; otherwise, integer positions
-        from 0. Constant codes are checked here, others when evaluated.
+        A member no code names gets 0. *over* lists the axes of *codes* to
+        add up along, and may be omitted when *codes* carries a single
+        DOMAIN axis. The length and the labels of *axis* are the
+        evaluation's, so *axis* may be passed generic while a value of the
+        model declares its labels. On an axis that declares labels, the
+        codes are labels; otherwise, integer positions from 0.
 
         See :class:`~..engine.frontend.graph.group_sum`.
         """

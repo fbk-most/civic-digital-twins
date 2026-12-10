@@ -869,6 +869,39 @@ def _demo_group_sum() -> None:
     )
 
 
+def _demo_positions() -> None:
+    """Block: positions turns label codes into positions on an axis the data labels."""
+    import numpy as np
+
+    from civic_digital_twins.dt_model import Evaluation, Index, Scenario, define, graph, inputs, outputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType
+
+    NODE = DomainAxis("node", type=SetType())
+    DATA_NODE = DomainAxis("node", type=SetType(labels=("a", "b", "c", "d")))
+    EDGE = DomainAxis("edge", type=SetType(length=3))
+
+    @define("Positions")
+    class Positions(Model):
+        @inputs
+        class Inputs:
+            pass
+
+        @outputs
+        class Outputs:
+            capacity: Index
+            target_position: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            capacity = ConstIndex("capacity", np.array([5.0, 8.0, 2.0, 4.0]), axes=(DATA_NODE,))
+            target = ConstIndex("target", np.array(["b", "c", "b"]), axes=(EDGE,))
+            target_position = Index("target position", graph.positions(NODE).take(target, axis=NODE), axes=(EDGE,))
+            return Positions.Outputs(capacity=capacity, target_position=target_position)
+
+    model = Positions(inputs=Positions.Inputs())
+    result = Evaluation(Scenario(model)).evaluate()
+    np.testing.assert_array_equal(result.expected(model.outputs.target_position).values, [1, 2, 1])
+
+
 # ---------------------------------------------------------------------------
 # Block: dd-cdt-model.md — Evaluation: Reading results
 # ---------------------------------------------------------------------------
@@ -941,6 +974,7 @@ _demo_inline_shapes()
 _demo_replace_axis()
 _demo_take()
 _demo_group_sum()
+_demo_positions()
 _demo_custom_axis_type()
 _demo_05_recommended_api()
 _demo_config_routing()

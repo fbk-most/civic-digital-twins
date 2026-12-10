@@ -98,9 +98,6 @@ class TestConstantCodes:
         [
             pytest.param(SPECIES, ["oak", "elm", "ash"], r"codes \['ash', 'elm'\] are not labels", id="unknown-label"),
             pytest.param(SPECIES, [0, 1], r"declares labels .* so its codes are labels", id="integers-on-labelled"),
-            pytest.param(
-                KIND, ["a", "b"], r"declares no labels, so its codes are integer positions", id="labels-on-plain"
-            ),
             pytest.param(KIND, [0.0, 1.0], r"integer positions; got float64", id="floats"),
             pytest.param(KIND, [True, False], r"integer positions; got bool", id="booleans"),
             pytest.param(
@@ -131,6 +128,7 @@ class TestConstantCodes:
             pytest.param(KIND, [4, 0, 4], id="positions-without-length"),
             pytest.param(SPECIES, np.array([], dtype=str), id="empty"),
             pytest.param(KIND, np.array([]), id="empty-float"),
+            pytest.param(KIND, ["a", "b"], id="labels-left-to-the-evaluation"),
         ],
     )
     def test_valid_codes(self, axis, codes):

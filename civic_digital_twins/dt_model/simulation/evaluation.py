@@ -10,7 +10,18 @@ from typing import Any
 
 import numpy as np
 
-from ..axes import DOMAIN, ENSEMBLE, PARAMETER, Axis, DomainAxis, SetType, declared_length, filter_by_role, union_axes
+from ..axes import (
+    DOMAIN,
+    ENSEMBLE,
+    PARAMETER,
+    Axis,
+    DomainAxis,
+    SetType,
+    declared_length,
+    filter_by_role,
+    refine_axis,
+    union_axes,
+)
 from ..engine.frontend import graph, linearize
 from ..engine.numpybackend import executor
 from ..model.index import CategoricalIndex, ConditionalCategoricalIndex, GenericIndex
@@ -69,8 +80,8 @@ def _resolve_domain_extents(
     ValueError
         If the leaves of a group disagree on its size or with its declared length,
         or a group has no extent: no declared length and no leaf carrying it
-        (it is reached only through ``.broadcast()`` or a function's declared
-        output axes).
+        (it is reached only through ``.broadcast()``, a function's declared
+        output axes, ``group_sum`` or ``positions``).
     """
     n_domain = len(domain_axes)
     group = list(range(n_domain))
@@ -137,9 +148,10 @@ def _resolve_domain_extents(
             name = axes[0].name
             raise ValueError(
                 f"{subject} has no length: no value carries it (it is reached only "
-                f"through .broadcast() or a function's declared output axes) and its type declares "
-                f"none. Declare one on the axis (e.g. DomainAxis({name!r}, type=SequenceType(length=...)) "
-                f"or SetType(labels=...)), or provide a value that carries it."
+                f"through .broadcast(), a function's declared output axes, group_sum or positions) and its "
+                f"type declares none. Declare one on the axis or on the axis passed to the operator (e.g. "
+                f"DomainAxis({name!r}, type=SetType(labels=...)) or SequenceType(length=...)), or provide a "
+                f"value that carries it."
             )
         for i in indices:
             extents[i] = extent
@@ -169,6 +181,20 @@ def _domain_axes_of(nodes: Iterable[graph.Node]) -> tuple[Axis, ...]:
     return _canonical_domain_order(
         ax for n in nodes for ax in filter_by_role((*n.output_axes, *n.axis_arguments), DOMAIN)
     )
+
+
+def _with_model_declarations(domain_axes: tuple[Axis, ...], model: Model | ModelVariant) -> tuple[Axis, ...]:
+    """Return *domain_axes* with every declaration *model* makes of each merged in.
+
+    An evaluation of some of a model's outputs evaluates only those and their
+    dependencies, but an axis is one axis across the model: its labels and
+    length may be declared by a value the outputs do not depend on. Merging
+    the model's declarations gives such an evaluation the same axis types as
+    an evaluation of the whole model. Only the types change; the axes
+    evaluated are *domain_axes*.
+    """
+    declared = {ax.name: ax for ax in _domain_axes_of(linearize.forest(*dict.fromkeys(i.node for i in model.indexes)))}
+    return tuple(refine_axis(ax, declared[ax.name]) if ax.name in declared else ax for ax in domain_axes)
 
 
 class EvaluationResult:
@@ -923,7 +949,9 @@ class Evaluation:
             for node, val in _raw_scenario_subs.items()
             if not (isinstance(val, np.ndarray) and val.ndim == 0 and val.dtype.kind == "O")
         }
-        domain_axes = _canonical_domain_order(ax for r in plan.regions for ax in r.domain_axes)
+        domain_axes = _with_model_declarations(
+            _canonical_domain_order(ax for r in plan.regions for ax in r.domain_axes), plan.model
+        )
         n_domain = len(domain_axes)
 
         # Injected values arrive shaped by the index's *declared* axis order, which

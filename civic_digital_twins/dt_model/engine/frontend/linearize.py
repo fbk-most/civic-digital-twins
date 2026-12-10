@@ -186,7 +186,7 @@ def _get_dependencies(node: graph.Node) -> list[graph.Node]:
     if isinstance(node, (graph.take, graph.group_sum)):
         return [node.node, node.codes]
 
-    if isinstance(node, (graph.constant, graph.placeholder)):
+    if isinstance(node, (graph.constant, graph.placeholder, graph.positions)):
         return []
 
     if isinstance(node, (graph.array_constant, graph.array_placeholder)):

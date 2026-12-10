@@ -1882,6 +1882,32 @@ def take_positions(
     return arr.astype(np.intp)
 
 
+def check_constant_codes(codes: ArrayLike, axis: Axis, *, operation: str) -> None:
+    """Check constant *codes* against *axis* when an operator is built, as far as the evaluation cannot change.
+
+    The evaluation merges every declaration of *axis*, so it may add labels
+    or a length the declaration passed here lacks. With labels declared, the
+    codes are checked in full (:func:`take_positions`). Without, codes that
+    are all strings are left to the evaluation, which may declare them as
+    labels; other codes must be integer positions within the declared
+    length, if any.
+
+    Raises
+    ------
+    ValueError
+        As :func:`take_positions`.
+    """
+    labels = declared_labels(axis)
+    arr = np.asarray(codes)
+    if (
+        labels is None
+        and arr.size
+        and (arr.dtype.kind == "U" or (arr.dtype.kind == "O" and all(isinstance(code, str) for code in arr.flat)))
+    ):
+        return
+    take_positions(arr, axis.name, labels, declared_length(axis), operation=operation)
+
+
 class take[T](Node[T]):
     """Looks up a node's value along an axis at the positions a second node names: a gather.
 
@@ -1894,8 +1920,11 @@ class take[T](Node[T]):
     ``(TREE, TIME)``. Other dimensions broadcast as usual.
 
     On an axis that declares labels (e.g. ``SetType(labels=...)``), the codes are
-    labels; on any other axis, integer positions from 0. Constant codes are
-    checked when the node is created, others when it is evaluated.
+    labels; on any other axis, integer positions from 0. The labels are
+    those of the evaluation, which merges every declaration of the axis, so
+    the table may carry the axis generic. Constant codes are checked when
+    the node is created as far as the evaluation cannot change
+    (:func:`check_constant_codes`), and in full when it is evaluated.
 
     Args:
         node: The table: a value carrying *axis*.
@@ -1910,7 +1939,7 @@ class take[T](Node[T]):
         If *axis* is not a DOMAIN axis, conflicts in type with the axis of
         that name *node* carries, or is not carried by *node*; if *codes*
         carries *axis*; if the axes of *codes* conflict in type with those of
-        *node*; or if constant codes are invalid (:func:`take_positions`).
+        *node*; or if constant codes are invalid (:func:`check_constant_codes`).
     """
 
     def __init__(self, node: Node[T] | HasNode[T], codes: Node | HasNode | Scalar, axis: Axis, name: str = "") -> None:
@@ -1933,9 +1962,9 @@ class take[T](Node[T]):
         self.axis = merged[position]
         self._output_axes = union_axes(merged[:position], codes.output_axes, merged[position + 1 :])
         if isinstance(codes, constant):
-            take_positions(codes.value, axis.name, declared_labels(self.axis), declared_length(self.axis))
+            check_constant_codes(codes.value, self.axis, operation="take")
         elif isinstance(codes, array_constant):
-            take_positions(codes.values, axis.name, declared_labels(self.axis), declared_length(self.axis))
+            check_constant_codes(codes.values, self.axis, operation="take")
 
     @property
     def axis_arguments(self) -> tuple[Axis, ...]:
@@ -1974,31 +2003,35 @@ class group_sum[T](Node[T]):
     *axis*; other dimensions broadcast as usual, and a value that does not
     carry an axis in *over* is added once per position along it.
 
-    On an axis that declares labels (e.g. ``SetType(labels=...)``), the codes are
-    labels; on any other axis, integer positions from 0. Neither the values
-    nor the codes carry *axis*, so the declaration of *axis* passed here
-    decides which. Constant codes are checked when the node is created,
-    others when it is evaluated.
+    The length and the labels of *axis* are those of the evaluation, which
+    merges every declaration of the axis: *axis* may be passed generic
+    (``DomainAxis("node", type=SetType())``) while a value of the model
+    declares its labels. On an axis that declares labels, the codes are
+    labels; on any other axis, integer positions from 0. Constant codes are
+    checked when the node is created as far as the evaluation cannot change
+    (:func:`check_constant_codes`), and in full when it is evaluated.
 
     Args:
         node: The values to add up; a value not carrying *axis*. A scalar
             is added once per entity.
         codes: The member of *axis* each value is added into, as labels or
             integers; a value carrying the axes in *over* and not *axis*.
-        axis: The DOMAIN axis whose members receive the sums. It must
-            declare its length (``length=`` or ``labels=``).
+        axis: The DOMAIN axis whose members receive the sums. Its length
+            comes from the evaluation; evaluating raises ``ValueError`` if
+            neither this declaration nor any value of the evaluation gives
+            one.
         over: The DOMAIN axes of *codes* to add up along.
         name: Optional node name for debugging.
 
     Raises
     ------
     ValueError
-        If *axis* is not a DOMAIN axis, declares no length, or is carried by
-        *node* or *codes*; if *over* is omitted and *codes* does not carry
-        exactly one DOMAIN axis; if an axis in *over* is not a DOMAIN axis
-        carried by *codes*, or is listed twice; if the axes of *node*,
-        *codes* and *over* conflict in type; or if constant codes are
-        invalid (:func:`take_positions`).
+        If *axis* is not a DOMAIN axis, or is carried by *node* or *codes*;
+        if *over* is omitted and *codes* does not carry exactly one DOMAIN
+        axis; if an axis in *over* is not a DOMAIN axis carried by *codes*,
+        or is listed twice; if the axes of *node*, *codes* and *over*
+        conflict in type; or if constant codes are invalid
+        (:func:`check_constant_codes`).
     """
 
     def __init__(
@@ -2014,12 +2047,6 @@ class group_sum[T](Node[T]):
         codes = ensure_node(codes)
         if axis.role != DOMAIN:
             raise ValueError(f"group_sum: only DOMAIN axes can receive the sums; {axis!r} is a {axis.role} axis.")
-        length = declared_length(axis)
-        if length is None:
-            raise ValueError(
-                f"group_sum: axis {axis.name!r} declares no length, so the result cannot be sized; "
-                f"declare it, e.g. with SetType(length=...) or SetType(labels=...)."
-            )
         if axis in node.output_axes:
             raise ValueError(f"group_sum: the values carry axis {axis.name!r}, which they are added up into.")
         if axis in codes.output_axes:
@@ -2063,7 +2090,7 @@ class group_sum[T](Node[T]):
         kept.insert(sum(1 for ax in merged[:position] if ax not in over), axis)
         self._output_axes = tuple(kept)
         if isinstance(codes, array_constant):
-            take_positions(codes.values, axis.name, declared_labels(axis), length, operation="group_sum")
+            check_constant_codes(codes.values, axis, operation="group_sum")
 
     @property
     def axis_arguments(self) -> tuple[Axis, ...]:
@@ -2081,6 +2108,50 @@ class group_sum[T](Node[T]):
             f"n{self.id} = graph.group_sum(node=n{self.node.id}, codes=n{self.codes.id}, axis={self.axis!r}, "
             f"over={self.over!r}, name='{self.name}')"
         )
+
+
+class positions[T](Node[T]):
+    """The positions along an axis, 0 to n-1, as a value over the axis.
+
+    A node with no operand: its value at each member of *axis* is the
+    member's position, an integer. It turns label codes into positions
+    (``graph.positions(NODE).take(codes, axis=NODE)``) for a function that
+    addresses the members of an axis by position.
+
+    The length of *axis* is that of the evaluation, which merges every
+    declaration of the axis, so *axis* may be passed generic. The value does
+    not vary across parameters or ensemble members.
+
+    Args:
+        axis: The DOMAIN axis.
+        name: Optional node name for debugging.
+
+    Raises
+    ------
+    ValueError
+        If *axis* is not a DOMAIN axis. Evaluating raises ``ValueError`` if
+        neither *axis* nor any value of the evaluation declares its length.
+    """
+
+    def __init__(self, axis: Axis, name: str = "") -> None:
+        super().__init__(name)
+        if axis.role != DOMAIN:
+            raise ValueError(f"positions: only DOMAIN axes have positions; {axis!r} is a {axis.role} axis.")
+        self.axis = axis
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis whose positions this node gives."""
+        return (self.axis,)
+
+    @functools.cached_property
+    def output_axes(self) -> tuple[Axis, ...]:
+        """Return the axis."""
+        return (self.axis,)
+
+    def __repr__(self) -> str:
+        """Return a round-trippable SSA representation of the node."""
+        return f"n{self.id} = graph.positions(axis={self.axis!r}, name='{self.name}')"
 
 
 # User-defined functions

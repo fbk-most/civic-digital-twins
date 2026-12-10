@@ -540,8 +540,11 @@ along the DOMAIN axis `axis` at the positions `codes` name, as
 place, by the axes of `codes`; an axis carried by both appears once. The
 node must carry `axis` and `codes` must not. On an axis declaring labels,
 codes are labels, otherwise integer positions (`graph.take_positions`
-converts and checks them); constant codes are checked when the node is
-built. The NumPy backend expands the table to full extent along the axis,
+converts and checks them). The labels are the evaluation's: the backend
+merges `axis` with the evaluation's axis of that name. Constant codes are
+checked when the node is built as far as the evaluation cannot change
+(`graph.check_constant_codes`). 
+The NumPy backend expands the table to full extent along the axis,
 then gathers with `np.take_along_axis`, broadcasting the table and the codes
 along every other dimension (`kernels.take`). `GenericIndex.take` delegates
 to this method; see
@@ -555,14 +558,26 @@ to this method; see
 `over` lists the DOMAIN axes of `codes` to add up along (by default, the one
 DOMAIN axis `codes` carries). Its `output_axes` are those of the node and
 the codes, with the axes in `over` replaced by `axis`; its
-`axis_arguments` are `axis` and the axes in `over`. `axis` must declare its
-length, and neither the node nor the codes may carry it. Codes are
-converted and checked as for `take` (`graph.take_positions`). The NumPy
+`axis_arguments` are `axis` and the axes in `over`. Neither the node nor
+the codes may carry `axis`, which may be declared generic: the length and
+the labels come from the evaluation (`kernels.evaluation_axis` merges the
+axis with the evaluation's and takes its resolved length). Codes are
+converted and checked as for `take` (`graph.take_positions`; constant codes
+at construction with `graph.check_constant_codes`). The NumPy
 backend expands the node and the codes to full extent along the axes in
 `over`, then adds each value into its position with `np.add.at`,
 broadcasting along every other dimension (`kernels.group_sum`).
 `GenericIndex.group_sum` delegates to this method; see
 [Adding up entity values into the members of an axis](dd-cdt-model.md#adding-up-entity-values-into-the-members-of-an-axis).
+
+#### Positions along an axis
+
+`graph.positions(axis)` is a node with no operand over the DOMAIN axis
+`axis`, whose value is the position of each member, 0 to n-1. Its length
+is the evaluation's, as for `group_sum`. The NumPy backend builds it with
+`np.arange`, with size 1 along the other DOMAIN dimensions and no
+leading dimensions (`kernels.positions`). See
+[Positions along an axis](dd-cdt-model.md#positions-along-an-axis).
 
 #### Accepting Index-Like Objects: the `HasNode` Protocol
 

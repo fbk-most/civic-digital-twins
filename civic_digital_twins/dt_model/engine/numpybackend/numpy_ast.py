@@ -16,8 +16,9 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from ...axes import BoundaryCondition, Constant, Neumann, declared_labels, declared_length, domain_axis_position
+from ...axes import BoundaryCondition, Constant, Neumann, declared_labels, domain_axis_position, refine_axis
 from ..frontend import graph
+from .kernels import evaluation_axis as _evaluation_axis
 from .kernels import (
     expand_to_extent as _expand_to_extent,  # noqa: F401 (re-exported: generated code calls it by this name)
 )
@@ -25,6 +26,7 @@ from .kernels import from_signature as _from_signature  # noqa: F401 (re-exporte
 from .kernels import gradient as _gradient  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import group_sum as _group_sum  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import laplacian as _laplacian  # noqa: F401 (re-exported: generated code calls it by this name)
+from .kernels import positions as _positions  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import replace_axes as _replace_axes  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import shift as _shift  # noqa: F401 (re-exported: generated code calls it by this name)
 from .kernels import take as _take  # noqa: F401 (re-exported: generated code calls it by this name)
@@ -107,6 +109,7 @@ _operation_names: dict[type[graph.Node], str] = {
     graph.replace_axes: "replace_axes",
     graph.take: "take",
     graph.group_sum: "group_sum",
+    graph.positions: "positions",
     # internal
     _InternalTestingNode: "_internal_testing",
 }
@@ -118,6 +121,7 @@ _BARE_NAME_OPERATIONS: tuple[type[graph.Node], ...] = (
     graph.replace_axes,
     graph.take,
     graph.group_sum,
+    graph.positions,
 )
 """Node types whose generated call targets a bare, underscore-prefixed name
 (``_<name>``) rather than ``np.<name>``.
@@ -416,7 +420,7 @@ def _simple_graph_node_to_ast_expr(
         posargs.append(_operand_ast_expr(node.node, (position,), domain_extents))
         posargs.append(ast.Name(id=_node_name(node.codes), ctx=ast.Load()))
         kwargs.append(ast.keyword("axis", ast.Constant(value=position)))
-        labels = declared_labels(node.axis)
+        labels = declared_labels(refine_axis(domain_axes[position], node.axis))
         kwargs.append(ast.keyword("name", ast.Constant(value=node.axis.name)))
         kwargs.append(
             ast.keyword(
@@ -436,8 +440,8 @@ def _simple_graph_node_to_ast_expr(
         posargs.append(_operand_ast_expr(node.codes, over, domain_extents))
         kwargs.append(ast.keyword("axis", ast.Constant(value=position)))
         kwargs.append(ast.keyword("over", ast.Tuple(elts=[ast.Constant(value=p) for p in over])))
-        kwargs.append(ast.keyword("length", ast.Constant(value=declared_length(node.axis))))
-        labels = declared_labels(node.axis)
+        length, labels = _evaluation_axis(node.axis, position, domain_axes, domain_extents, operation="group_sum")
+        kwargs.append(ast.keyword("length", ast.Constant(value=length)))
         kwargs.append(ast.keyword("name", ast.Constant(value=node.axis.name)))
         kwargs.append(
             ast.keyword(
@@ -447,6 +451,14 @@ def _simple_graph_node_to_ast_expr(
                 else ast.Constant(value=None),
             )
         )
+        kwargs.append(ast.keyword("n_domain", ast.Constant(value=len(domain_axes))))
+
+    # 14d. evaluate positions (0 to n-1 along a DOMAIN dimension)
+    elif isinstance(node, graph.positions):
+        (position,) = _axis_as_tuple(node.axis, domain_axes)
+        length, _ = _evaluation_axis(node.axis, position, domain_axes, domain_extents, operation="positions")
+        kwargs.append(ast.keyword("axis", ast.Constant(value=position)))
+        kwargs.append(ast.keyword("length", ast.Constant(value=length)))
         kwargs.append(ast.keyword("n_domain", ast.Constant(value=len(domain_axes))))
 
     # 15. evaluate broadcast_to (structural passthrough, no reshape)

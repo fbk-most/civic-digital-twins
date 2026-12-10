@@ -61,6 +61,19 @@ class TestOutputAxes:
         node = graph.group_sum(_values(EDGE), _codes(EDGE), SIZED)
         assert node.output_axes == (SIZED,)
 
+    @pytest.mark.parametrize(
+        "axis",
+        [
+            pytest.param(Axis("node", DOMAIN), id="untyped"),
+            pytest.param(DomainAxis("node", type=SetType()), id="set-without-length"),
+        ],
+    )
+    def test_axis_without_a_length(self, axis):
+        """The axis may be generic: the evaluation gives its length; the result carries it as passed."""
+        node = graph.group_sum(_values(EDGE), _codes(EDGE), axis)
+        assert node.output_axes == (axis,)
+        assert getattr(node.output_axes[0], "type", None) == getattr(axis, "type", None)
+
     def test_node_method_and_dependencies(self):
         """Node.group_sum builds the node; the values and the codes are its dependencies."""
         values, codes = _values(EDGE), _codes(EDGE)
@@ -76,18 +89,6 @@ class TestInvalidNodes:
         """A PARAMETER axis cannot receive the sums."""
         with pytest.raises(ValueError, match=r"only DOMAIN axes can receive .* PARAMETER axis"):
             graph.group_sum(_values(EDGE), _codes(EDGE), Axis("p", PARAMETER))
-
-    @pytest.mark.parametrize(
-        "axis",
-        [
-            pytest.param(Axis("node", DOMAIN), id="untyped"),
-            pytest.param(DomainAxis("node", type=SetType()), id="set-without-length"),
-        ],
-    )
-    def test_axis_must_declare_its_length(self, axis):
-        """Without a declared length the result cannot be sized."""
-        with pytest.raises(ValueError, match=r"axis 'node' declares no length"):
-            graph.group_sum(_values(EDGE), _codes(EDGE), axis)
 
     def test_values_must_not_carry_the_axis(self):
         """The values are added up into the axis, so they do not vary along it."""
@@ -152,7 +153,7 @@ class TestConstantCodes:
         [
             pytest.param(NODE, ["a", "z"], r"group_sum: codes \['z'\] are not labels of axis 'node'", id="unknown"),
             pytest.param(NODE, [0, 1], r"group_sum: axis 'node' declares labels", id="integers-on-labelled"),
-            pytest.param(SIZED, ["a"], r"group_sum: axis 'sized' declares no labels", id="labels-on-plain"),
+            pytest.param(SIZED, [0.5], r"group_sum: axis 'sized' declares no labels", id="floats"),
             pytest.param(SIZED, [0, 3], r"group_sum: positions \[3\] are outside axis 'sized' \(0 to 2\)", id="beyond"),
             pytest.param(
                 DomainAxis("empty", type=SetType(length=0)),
@@ -174,8 +175,10 @@ class TestConstantCodes:
             pytest.param(SIZED, [2, 0, 2], id="positions"),
             pytest.param(NODE, np.array([], dtype=str), id="empty"),
             pytest.param(SIZED, np.array([]), id="empty-float"),
+            pytest.param(SIZED, ["a", "z"], id="labels-left-to-the-evaluation"),
+            pytest.param(DomainAxis("node", type=SetType()), [7, 0], id="positions-without-length"),
         ],
     )
     def test_valid_codes(self, axis, codes):
-        """Labels, positions within the length, and no codes at all are accepted."""
+        """Codes valid for the axis passed, or that the evaluation may make valid, are accepted."""
         graph.group_sum(1.0, _constant_codes(codes), axis)

@@ -29,9 +29,9 @@ from ...axes import (
     DOMAIN,
     Axis,
     declared_labels,
-    declared_length,
     domain_axis_position,
     filter_by_role,
+    refine_axis,
     validate_axis_extent,
 )
 from .. import compileflags
@@ -902,7 +902,8 @@ def _eval_take(state: State, node: graph.Node) -> np.ndarray:
     """Evaluate a take node: read the table along its axis at the positions the codes name.
 
     The table is expanded to full extent along the axis first
-    (:func:`_expand_to_extent`), so that every position can be read.
+    (:func:`_expand_to_extent`), so that every position can be read. The
+    labels of the axis are the evaluation's.
     """
     node = cast(graph.take, node)
     try:
@@ -919,7 +920,7 @@ def _eval_take(state: State, node: graph.Node) -> np.ndarray:
         codes,
         axis=position,
         name=node.axis.name,
-        labels=declared_labels(node.axis),
+        labels=declared_labels(refine_axis(state.domain_axes[position], node.axis)),
         n_domain=len(state.domain_axes),
     )
 
@@ -929,7 +930,8 @@ def _eval_group_sum(state: State, node: graph.Node) -> np.ndarray:
 
     The values and the codes are expanded to full extent along the axes
     added up along first (:func:`_expand_to_extent`), so that every position
-    is counted.
+    is counted. The length and the labels of the axis are the evaluation's
+    (:func:`kernels.evaluation_axis`).
     """
     node = cast(graph.group_sum, node)
     try:
@@ -940,6 +942,9 @@ def _eval_group_sum(state: State, node: graph.Node) -> np.ndarray:
             f"executor: numpybackend only supports axis operations along this evaluation's DOMAIN axes "
             f"{[ax.name for ax in state.domain_axes]}; got {(node.axis, *node.over)!r}"
         ) from None
+    length, labels = kernels.evaluation_axis(
+        node.axis, position, state.domain_axes, state.domain_extents, operation="group_sum"
+    )
     values = _expand_to_extent(state, state.get_node_value(node.node), over)
     codes = _expand_to_extent(state, state.get_node_value(node.codes), over)
     return kernels.group_sum(
@@ -947,11 +952,27 @@ def _eval_group_sum(state: State, node: graph.Node) -> np.ndarray:
         codes,
         axis=position,
         over=over,
-        length=cast(int, declared_length(node.axis)),
+        length=length,
         name=node.axis.name,
-        labels=declared_labels(node.axis),
+        labels=labels,
         n_domain=len(state.domain_axes),
     )
+
+
+def _eval_positions(state: State, node: graph.Node) -> np.ndarray:
+    """Evaluate a positions node: 0 to n-1 along its axis, at the evaluation's length of the axis."""
+    node = cast(graph.positions, node)
+    try:
+        position = domain_axis_position(state.domain_axes, node.axis)
+    except ValueError:
+        raise UnsupportedOperation(
+            f"executor: numpybackend only supports axis operations along this evaluation's DOMAIN axes "
+            f"{[ax.name for ax in state.domain_axes]}; got {node.axis!r}"
+        ) from None
+    length, _ = kernels.evaluation_axis(
+        node.axis, position, state.domain_axes, state.domain_extents, operation="positions"
+    )
+    return kernels.positions(axis=position, length=length, n_domain=len(state.domain_axes))
 
 
 def _eval_broadcast_to(state: State, node: graph.Node) -> np.ndarray:
@@ -1170,6 +1191,7 @@ _evaluators: tuple[tuple[type[graph.Node], _EvaluatorFunc], ...] = (
     (graph.replace_axes, _eval_replace_axes),
     (graph.take, _eval_take),
     (graph.group_sum, _eval_group_sum),
+    (graph.positions, _eval_positions),
     (graph.function_call, _eval_function),
 )
 
