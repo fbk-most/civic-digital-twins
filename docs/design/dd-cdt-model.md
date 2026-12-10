@@ -424,8 +424,8 @@ classes as above.
 
 A DOMAIN axis is identified by its name and role. A `DomainAxis` also
 carries a domain `type` (see `axes.py`), which gates the per-axis operators
-and may declare facts about the axis: its length, the labels of its members
-(`SetType`), the spacing and boundary of a spatial grid (`SpaceType`), and
+and may declare facts about the axis: its length, the labels of its
+positions, the spacing and boundary of a spatial grid (`SpaceType`), and
 any field a custom type adds (§ [Custom axis types](#custom-axis-types)).
 The types form two families: unordered sets (`SetType`), and ordered axes
 (`SequenceType`, specialised by `TimeType` and `SpaceType`). A set is not a
@@ -434,9 +434,13 @@ sequence, and a sequence is not a set; an untyped axis is ordered.
 | Type | Describes | Enables |
 | ---- | --------- | ------- |
 | `SetType(length=None, labels=None)` | an unordered set of members (zones, trees, cost items); `labels` names them, one per position, and sets the length | selection by label in results |
-| `SequenceType(length=None)` | an ordered axis (an untyped axis behaves as one) | `shift`, `roll`, `diff`, `cumulative` |
-| `TimeType(length=None)` | calendar time, a `SequenceType` | as `SequenceType` |
-| `SpaceType(spacing, boundary, length=None)` | a regular spatial grid, a `SequenceType` | as `SequenceType`, plus `gradient`, `laplacian` |
+| `SequenceType(length=None, labels=None)` | an ordered axis (an untyped axis behaves as one); `labels` names the positions, in order | `shift`, `roll`, `diff`, `cumulative`; selection by label in results |
+| `TimeType(length=None, labels=None)` | calendar time, a `SequenceType` | as `SequenceType` |
+| `SpaceType(spacing, boundary, length=None, labels=None)` | a regular spatial grid, a `SequenceType` | as `SequenceType`, plus `gradient`, `laplacian` |
+
+Labels on an ordered axis name its positions: `shift`, `roll`, `diff` and
+`cumulative` move values between positions, and the labels stay in place.
+Two declarations of the axis must give the same labels in the same order.
 
 ### Lengths
 

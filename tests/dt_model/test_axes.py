@@ -163,6 +163,9 @@ class TestRefineAxis:
             (SetType(length=3), SetType(labels=("c", "n", "s")), SetType(labels=("c", "n", "s"))),
             (SetType(), SetType(labels=("c", "n")), SetType(labels=("c", "n"))),
             (SpaceType(spacing=2.0), SpaceType(spacing=2.0, length=8), SpaceType(spacing=2.0, length=8)),
+            (SequenceType(length=2), SequenceType(labels=("a", "b")), SequenceType(labels=("a", "b"))),
+            (SequenceType(labels=("a", "b")), TimeType(), TimeType(labels=("a", "b"))),
+            (SequenceType(labels=("a", "b")), SpaceType(2.0), SpaceType(2.0, labels=("a", "b"))),
         ],
     )
     def test_compatible_types_merge_whatever_the_order(self, left, right, merged):
@@ -185,6 +188,26 @@ class TestRefineAxis:
         a, b = DomainAxis("z", type=SetType(length=2)), DomainAxis("z", type=labelled)
         assert _type(refine_axis(a, b)) is labelled
         assert _type(refine_axis(b, a)) is labelled
+
+    @pytest.mark.parametrize(
+        ("left", "right", "reason"),
+        [
+            pytest.param(
+                SequenceType(labels=("a", "b")), SequenceType(labels=("b", "a")), "different labels", id="order"
+            ),
+            pytest.param(TimeType(length=3), TimeType(labels=("a", "b")), "length 3 against length 2", id="length"),
+            pytest.param(
+                SetType(labels=("a", "b")),
+                SequenceType(labels=("a", "b")),
+                "different kinds of axis",
+                id="set-sequence",
+            ),
+        ],
+    )
+    def test_labelled_ordered_axes_conflict(self, left, right, reason):
+        """Labels name positions in order: a different order, length or family is a conflict."""
+        with pytest.raises(ValueError, match=reason):
+            refine_axis(DomainAxis("t", type=left), DomainAxis("t", type=right))
 
     def test_labels_carry_a_declared_length(self):
         """A length on one side and matching labels on the other merge into the labelled axis."""
@@ -587,10 +610,11 @@ class TestDomainTypeLattice:
             ),
         ],
     )
-    def test_set_type_rejects_invalid_declarations(self, kwargs, error, message):
-        """Invalid lengths and labels are rejected when the type is built."""
-        with pytest.raises(error, match=message):
-            SetType(**kwargs)
+    @pytest.mark.parametrize("cls", [SetType, SequenceType, TimeType, SpaceType])
+    def test_rejects_invalid_declarations(self, cls, kwargs, error, message):
+        """Invalid lengths and labels are rejected when the type is built, for sets and ordered axes alike."""
+        with pytest.raises(error, match=cls.__name__ + r" .*" + message):
+            cls(**kwargs)
 
     @pytest.mark.parametrize("kwargs", [{"length": 0}, {"labels": []}, {"length": 0, "labels": ()}])
     def test_set_type_accepts_length_0(self, kwargs):
@@ -617,6 +641,22 @@ class TestDomainTypeLattice:
         s = SequenceType(length=12)
         assert s.length == 12
         assert repr(s) == "SequenceType(length=12)"
+
+    @pytest.mark.parametrize("cls", [SequenceType, TimeType])
+    def test_ordered_type_labels_declare_the_length(self, cls):
+        """An ordered axis may name its positions; labels are a tuple, their number the length."""
+        t = cls(labels=["2024", "2025", "2026"])
+        assert t.labels == ("2024", "2025", "2026")
+        assert t.length == 3
+        assert repr(t) == f"{cls.__name__}(labels=('2024', '2025', '2026'))"
+        assert cls(length=3).labels is None
+
+    def test_space_type_labels(self):
+        """SpaceType takes labels by keyword; spacing and boundary stay the positional arguments."""
+        s = SpaceType(2.0, Wrap(), labels=("w", "c", "e"))
+        assert (s.spacing, s.boundary, s.labels, s.length) == (2.0, Wrap(), ("w", "c", "e"), 3)
+        assert repr(s) == "SpaceType(spacing=2.0, boundary=Wrap(), labels=('w', 'c', 'e'))"
+        assert eval(repr(s)) == s
 
     def test_sequence_type_rejects_negative_length(self):
         """Declared lengths must not be negative when provided."""
@@ -782,13 +822,21 @@ class TestDeclaredLength:
 class TestDeclaredLabels:
     """declared_labels reads the labels an axis declares through its type."""
 
-    def test_only_labelled_set_axes_declare_labels(self):
+    def test_unlabelled_axes_declare_no_labels(self):
         """Plain, untyped, length-only and sequence axes declare none."""
         assert declared_labels(Axis("x", DOMAIN)) is None
         assert declared_labels(DomainAxis("x")) is None
         assert declared_labels(DomainAxis("x", type=SetType(length=2))) is None
         assert declared_labels(DomainAxis("x", type=SequenceType(length=2))) is None
         assert declared_labels(DomainAxis("x", type=SetType(labels=("a", "b")))) == ("a", "b")
+
+    @pytest.mark.parametrize("cls", [SequenceType, TimeType])
+    def test_labelled_ordered_axes_declare_labels(self, cls):
+        """An ordered axis with labels declares them, and its length through them."""
+        axis = DomainAxis("x", type=cls(labels=("a", "b")))
+        assert declared_labels(axis) == ("a", "b")
+        assert declared_length(axis) == 2
+        assert declared_labels(DomainAxis("x", type=SpaceType(labels=("a", "b")))) == ("a", "b")
 
     def test_set_axis_declares_its_length(self):
         """declared_length covers set axes too, through length= or labels=."""
