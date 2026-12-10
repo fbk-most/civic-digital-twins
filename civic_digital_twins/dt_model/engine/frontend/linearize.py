@@ -183,7 +183,7 @@ def _get_dependencies(node: graph.Node) -> list[graph.Node]:
     if isinstance(node, (graph.ProjectionOp, graph.AxisOp, graph.laplacian, graph.broadcast_to, graph.replace_axes)):
         return [node.node]
 
-    if isinstance(node, graph.take):
+    if isinstance(node, (graph.take, graph.group_sum)):
         return [node.node, node.codes]
 
     if isinstance(node, (graph.constant, graph.placeholder)):

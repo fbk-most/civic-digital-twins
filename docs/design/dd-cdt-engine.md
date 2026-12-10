@@ -547,6 +547,23 @@ along every other dimension (`kernels.take`). `GenericIndex.take` delegates
 to this method; see
 [Looking up a table at each entity's category](dd-cdt-model.md#looking-up-a-table-at-each-entitys-category).
 
+#### Adding up into the members of an axis
+
+`graph.group_sum(node, codes, axis, over=...)` (or
+`node.group_sum(codes, axis, over=...)`) is the mirror of `take`: it adds up
+`node` into the positions along the DOMAIN axis `axis` that `codes` name.
+`over` lists the DOMAIN axes of `codes` to add up along (by default, the one
+DOMAIN axis `codes` carries). Its `output_axes` are those of the node and
+the codes, with the axes in `over` replaced by `axis`; its
+`axis_arguments` are `axis` and the axes in `over`. `axis` must declare its
+length, and neither the node nor the codes may carry it. Codes are
+converted and checked as for `take` (`graph.take_positions`). The NumPy
+backend expands the node and the codes to full extent along the axes in
+`over`, then adds each value into its position with `np.add.at`,
+broadcasting along every other dimension (`kernels.group_sum`).
+`GenericIndex.group_sum` delegates to this method; see
+[Adding up entity values into the members of an axis](dd-cdt-model.md#adding-up-entity-values-into-the-members-of-an-axis).
+
 #### Accepting Index-Like Objects: the `HasNode` Protocol
 
 Graph-building functions (e.g. arithmetic operators, `graph.function_call`)

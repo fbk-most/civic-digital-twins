@@ -278,6 +278,22 @@ def test_take() -> None:
 
 
 # ---------------------------------------------------------------------------
+# group_sum
+# ---------------------------------------------------------------------------
+
+
+def test_group_sum() -> None:
+    """Round-trip test for group_sum, with over= inferred and given."""
+    node = DomainAxis("node", type=SetType(labels=("a", "b")))
+    edge, mode = Axis("edge", DOMAIN), Axis("mode", DOMAIN)
+    values = graph.constant(1.0, name="values").broadcast(edge, mode)
+    codes = graph.placeholder("codes").broadcast(edge, mode)
+    deps = _ctx(values, codes)
+    _assert_roundtrip(graph.group_sum(values, codes, node, over=edge), deps)
+    _assert_roundtrip(graph.group_sum(values, codes, node, over=(edge, mode), name="all"), deps)
+
+
+# ---------------------------------------------------------------------------
 # function_call
 # ---------------------------------------------------------------------------
 
@@ -359,6 +375,7 @@ _TESTED_TYPES: frozenset[type] = frozenset(
         graph.broadcast_to,
         graph.replace_axes,
         graph.take,
+        graph.group_sum,
         graph.function_call,
     }
 )

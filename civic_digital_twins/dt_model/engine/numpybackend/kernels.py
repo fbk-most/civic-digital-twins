@@ -13,7 +13,7 @@ reach without duplicating it — two independent copies would drift the first
 time either one got a bugfix or optimization the other didn't. This module is
 that one place.
 
-``expand_to_extent``, ``replace_axes``, ``take``, ``to_signature`` and
+``expand_to_extent``, ``replace_axes``, ``take``, ``group_sum``, ``to_signature`` and
 ``from_signature`` are shared for the same reason: the executor applies them
 (the first to the operand of every axis-aware operator, the last two around
 a function with a declared axis signature), and the debug codegen must
@@ -203,6 +203,67 @@ def take(
     arr = arr.reshape((1,) * (ndim - arr.ndim) + arr.shape)
     positions = positions.reshape((1,) * (ndim - positions.ndim) + positions.shape)
     return np.take_along_axis(arr, positions, axis=ndim + axis)
+
+
+def group_sum(
+    x: np.ndarray,
+    codes: np.ndarray,
+    *,
+    axis: int,
+    over: tuple[int, ...],
+    length: int,
+    name: str,
+    labels: tuple[str, ...] | None,
+    n_domain: int,
+) -> np.ndarray:
+    """Add up *x* into the positions along the DOMAIN dimension *axis* that *codes* name.
+
+    The result has size *length* along *axis* and size 1 along the
+    dimensions in *over*, which are added up along; along every other
+    dimension, *x* and *codes* broadcast. A position no code names gets 0.
+    A code is one of *labels* if the axis declares labels, an integer
+    position otherwise (:func:`~..frontend.graph.take_positions`). The sum
+    has the dtype of ``numpy.sum`` over *x*.
+
+    Args:
+        x: The values, of size 1 along *axis*. Its trailing dimensions are
+            matched to the trailing DOMAIN axes.
+        codes: The position along *axis* of each value, of size 1 along
+            *axis*.
+        axis: The DOMAIN dimension receiving the sums, as a negative offset
+            from the end (as returned by :func:`~...axes.domain_axis_position`).
+        over: The DOMAIN dimensions to add up along, as negative offsets.
+        length: The length of *axis*.
+        name: The name of *axis*, for error messages.
+        labels: The labels *axis* declares, or ``None``.
+        n_domain: The number of DOMAIN dimensions.
+
+    Raises
+    ------
+    ValueError
+        If a code is invalid for the axis, or if *x* or *codes* varies
+        along *axis*.
+    """
+    arr = _align_to_domain(np.asarray(x), n_domain)
+    positions = _align_to_domain(take_positions(codes, name, labels, length, operation="group_sum"), n_domain)
+    arr, positions = np.broadcast_arrays(arr, positions)
+    ndim = arr.ndim
+    target = ndim + axis
+    if arr.shape[target] != 1:
+        raise ValueError(
+            f"group_sum: the values or the codes have size {arr.shape[target]} along axis {name!r}, "
+            f"which they are added up into; they must not vary along it."
+        )
+    summed = {ndim + d for d in over}
+    out_shape = tuple(length if d == target else 1 if d in summed else size for d, size in enumerate(arr.shape))
+    strides = np.cumprod((1, *out_shape[:0:-1]))[::-1]
+    flat = positions * strides[target]
+    for d, size in enumerate(arr.shape):
+        if d != target and d not in summed and size > 1:
+            flat = flat + np.arange(size).reshape((size,) + (1,) * (ndim - d - 1)) * strides[d]
+    out = np.zeros(int(np.prod(out_shape)), dtype=np.zeros(0, dtype=arr.dtype).sum(keepdims=True).dtype)
+    np.add.at(out, np.broadcast_to(flat, arr.shape).ravel(), arr.ravel())
+    return out.reshape(out_shape)
 
 
 def shift(x: np.ndarray, periods: int, *, axis: int, fill_value: float) -> np.ndarray:

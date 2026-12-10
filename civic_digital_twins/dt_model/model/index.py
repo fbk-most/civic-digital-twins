@@ -538,6 +538,36 @@ class GenericIndex(ABC):
         """
         return self.node.take(codes, axis)
 
+    def group_sum(
+        self,
+        codes: "GenericIndex | graph.Node | graph.Scalar",
+        axis: Axis,
+        *,
+        over: Axis | Sequence[Axis] | None = None,
+    ) -> graph.Node:
+        """Return a graph node adding up this index's value into the members of *axis* that *codes* name.
+
+        The mirror of :meth:`take`: this index holds a value per entity, and
+        *codes* gives the member of *axis* each entity belongs to. The result
+        carries this index's axes and those of *codes*, with the axes in
+        *over* replaced by *axis*::
+
+            NODE = DomainAxis("node", type=SetType(labels=("a", "b", "c")))
+            EDGE = DomainAxis("edge", type=SetType(length=3))
+            flow = ConstIndex("flow", np.array([10.0, 20.0, 5.0]), axes=(EDGE,))
+            target = ConstIndex("target", np.array(["b", "c", "b"]), axes=(EDGE,))
+            inflow = Index("inflow", flow.group_sum(target, axis=NODE), axes=(NODE,))  # [0, 15, 20]
+
+        *axis* must declare its length; a member no code names gets 0.
+        *over* lists the axes of *codes* to add up along, and may be omitted
+        when *codes* carries a single DOMAIN axis. If the *axis* passed here
+        declares labels, the codes are labels; otherwise, integer positions
+        from 0. Constant codes are checked here, others when evaluated.
+
+        See :class:`~..engine.frontend.graph.group_sum`.
+        """
+        return self.node.group_sum(codes, axis, over=over)
+
     # ------------------------------------------------------------------
     # Reduction and per-axis operators
     # ------------------------------------------------------------------
