@@ -5,7 +5,7 @@
 |              | Document data                                  |
 |--------------| ---------------------------------------------- |
 | Author       | [@pistore](https://github.com/pistore)         |
-| Last-Updated | 2026-11-10                                     |
+| Last-Updated | 2026-12-08                                     |
 | Status       | Draft                                          |
 | Approved-By  | N/A                                            |
 

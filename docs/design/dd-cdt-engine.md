@@ -6,7 +6,7 @@
 |--------------|------------------------------------------------|
 | Author       | [@bassosimone](https://github.com/bassosimone) |
 | Co-authors   | [@pistore](https://github.com/pistore)         |
-| Last-Updated | 2026-12-08                                     |
+| Last-Updated | 2026-12-10                                     |
 | Status       | Draft                                          |
 | Approved-By  | N/A                                            |
 
