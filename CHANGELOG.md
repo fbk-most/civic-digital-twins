@@ -162,21 +162,27 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
   over `CATEGORY` and `codes` over `ENTITY`, gives one value per entity: the
   table's value at that entity's category. As `numpy.take`, the result carries
   the table's axes with `axis` replaced by the axes of the codes. On an axis
-  with labels the codes are labels, otherwise integer positions; unknown
-  labels and positions outside the axis raise `ValueError`, when `take` is
-  called for constant codes and when evaluated otherwise. The graph node is
-  `graph.take`; the NumPy backend evaluates it with `np.take_along_axis`
-  (`kernels.take`).
+  with labels the codes are labels, otherwise integer positions; the labels
+  are the evaluation's, so the table may carry the axis generic. Unknown
+  labels and positions outside the axis raise `ValueError`: constant codes
+  when `take` is called, as far as the evaluation cannot change them, and
+  every code when evaluated. The graph node is `graph.take`; the NumPy backend
+  evaluates it with `np.take_along_axis` (`kernels.take`).
 - `group_sum(codes, axis, over=...)` on `GenericIndex` and `graph.Node`, and
   `graph.group_sum(values, codes, axis, over=...)` — adds up each entity's
   value into the member of `axis` its code names:
   `flow.group_sum(target, axis=NODE)`, with `flow` over `(EDGE, MODE)` and
   `target` over `EDGE`, gives the inflow of each node over `(NODE, MODE)`.
   A member no code names gets 0. `over=` lists the axes of the codes to add
-  up along, and may be omitted when the codes carry one DOMAIN axis. `axis`
-  must declare its length. Codes follow the rules of `take`. The graph node
-  is `graph.group_sum`; the NumPy backend evaluates it with `np.add.at`
-  (`kernels.group_sum`).
+  up along, and may be omitted when the codes carry one DOMAIN axis. The
+  length and the labels of `axis` are the evaluation's, so a model may pass
+  the axis generic (`SetType()`) while its input data declares the labels.
+  Codes follow the rules of `take`. The graph node is `graph.group_sum`;
+  the NumPy backend evaluates it with `np.add.at` (`kernels.group_sum`).
+- `graph.positions(axis)` — the position of each member of `axis`, 0 to
+  n-1, at the length the evaluation gives the axis:
+  `graph.positions(NODE).take(codes, axis=NODE)` turns label codes into
+  positions, for a function that addresses members by position.
 
 **Other additions**
 
@@ -238,7 +244,9 @@ The APIs replaced in this release keep working with a `DeprecationWarning`
   type is of the more specific class: `SequenceType(length=24)` and
   `TimeType()` give `TimeType(length=24)`, so a contract declaring a
   `SequenceType` axis accepts a `TimeType` value. Types of unrelated classes
-  (`SetType` and `SequenceType`, `TimeType` and `SpaceType`) conflict.
+  (`SetType` and `SequenceType`, `TimeType` and `SpaceType`) conflict. An
+  evaluation merges every declaration the model makes of each axis it
+  evaluates, also when it evaluates only some of the outputs.
   Conflicting types raise `ValueError` naming the
   axis and both types. The merge does not depend on operand order; in 0.12.0
   one of the types was kept, depending on the order of the operands.

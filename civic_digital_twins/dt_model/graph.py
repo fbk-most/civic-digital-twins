@@ -15,7 +15,8 @@ Element-wise operations take nodes, indexes or scalars: ``maximum``,
 ``logical_not`` mirror their NumPy namesakes; ``where`` and ``piecewise``
 select between values. ``take(table, codes, axis)`` looks up a table over a
 category axis at each entity's category; ``group_sum(values, codes, axis)``
-adds up each entity's value into the member of *axis* its code names.
+adds up each entity's value into the member of *axis* its code names;
+``positions(axis)`` gives the position of each member of *axis*.
 ``abs`` and ``round`` shadow the built-ins if imported by name; use them
 as ``graph.abs`` and ``graph.round``.
 
@@ -41,6 +42,7 @@ from .engine.frontend.graph import (
     maximum,
     minimum,
     piecewise,
+    positions,
     round,
     sign,
     sqrt,
@@ -64,6 +66,7 @@ __all__ = [
     "maximum",
     "minimum",
     "piecewise",
+    "positions",
     "round",
     "sign",
     "sqrt",

@@ -293,6 +293,12 @@ def test_group_sum() -> None:
     _assert_roundtrip(graph.group_sum(values, codes, node, over=(edge, mode), name="all"), deps)
 
 
+def test_positions() -> None:
+    """Round-trip test for positions."""
+    _assert_roundtrip(graph.positions(DomainAxis("node", type=SetType(labels=("a", "b")))))
+    _assert_roundtrip(graph.positions(Axis("node", DOMAIN), name="pos"))
+
+
 # ---------------------------------------------------------------------------
 # function_call
 # ---------------------------------------------------------------------------
@@ -376,6 +382,7 @@ _TESTED_TYPES: frozenset[type] = frozenset(
         graph.replace_axes,
         graph.take,
         graph.group_sum,
+        graph.positions,
         graph.function_call,
     }
 )

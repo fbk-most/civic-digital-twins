@@ -501,7 +501,10 @@ with `TimeType(length=24)` — they merge by refinement:
 Merging happens wherever axes meet — operands of a formula, an operator's
 axis argument, `.broadcast()`, the axes of an evaluation — and does not
 depend on the order of the operands. Conflicting types raise `ValueError`
-naming the axis and both types.
+naming the axis and both types. An evaluation merges every declaration the
+model makes of each axis it evaluates, also when it evaluates only some of
+the outputs: `evaluate([output])` sees the labels a value declares though
+`output` does not depend on it.
 
 Declarations follow the same rule. A formula's `axes=` more specific than
 the formula (e.g. labels on an axis the formula carries untyped) is attached
@@ -645,8 +648,14 @@ maturity = Index("maturity", maturity_years.take(species, axis=SPECIES), axes=(T
   labels; on any other axis, integer positions from 0. Labels on an
   unlabelled axis, or integers on a labelled one, raise `ValueError`, as do
   unknown labels and positions outside the axis.
-- Constant codes are checked when `take` is called; codes computed by the
-  model, when they are evaluated.
+- The labels are those of the evaluation, which merges every declaration
+  of the axis in the model: a table that carries the axis generic
+  (`SetType()`) reads label codes once a value of the model declares the
+  labels, and integer codes then raise.
+- Constant codes are checked when `take` is called, as far as the
+  evaluation cannot change: with labels declared, in full; without, codes
+  that are not all strings must be integer positions within any declared
+  length. All codes are checked in full when evaluated.
 - The table must carry `axis`, a DOMAIN axis; the codes must not.
 - The same values come from a one-hot index over `(tree, species)`,
   multiplied by the table and summed over `species`; `take` needs no one-hot
@@ -676,17 +685,17 @@ inflow = Index("inflow", flow.group_sum(target, axis=NODE), axes=(NODE, MODE))
 - `over=` lists the axes of the codes to add up along. It may be omitted
   when the codes carry a single DOMAIN axis, as above. Codes over
   `(edge, time)` with `over=EDGE` give a result that varies along `time`.
-- `axis` must declare its length (`length=` or `labels=`), or `group_sum`
-  raises `ValueError`: the length of the result comes from the axis, not
-  from the data. The values and the codes must not carry `axis`.
+- The length and the labels of `axis` are those of the evaluation, which
+  merges every declaration of the axis. A model may pass the axis generic
+  (`DomainAxis("node", type=SetType())`) while its input data declares the
+  labels; the result carries the axis as passed, and its evaluated value is
+  read by label. If neither `axis` nor any value of the evaluation gives a
+  length, the evaluation raises `ValueError`. The values and the codes must
+  not carry `axis`.
 - The codes follow the rules of `take`: labels on an axis that declares
-  labels, integer positions otherwise; constant codes are checked when
-  `group_sum` is called, codes computed by the model when they are
-  evaluated. Neither the values nor the codes carry `axis`, so the
-  declaration of `axis` passed to `group_sum` decides whether the codes are
-  labels; pass the axis as the model declares it. Values and codes broadcast 
-  as elsewhere, so values or codes that vary along the ensemble or a 
-  parameter work.
+  labels, integer positions otherwise, checked as for `take`. Values and
+  codes broadcast as elsewhere, so values or codes that vary along the
+  ensemble or a parameter work.
 - A value that does not vary along the entities is added once per entity:
   `graph.group_sum(1, target, NODE)` counts the edges ending at each node.
   The sum has the dtype `numpy.sum` gives (booleans add up to integers).
@@ -697,6 +706,30 @@ inflow = Index("inflow", flow.group_sum(target, axis=NODE), axes=(NODE, MODE))
   `group_sum` needs no one-hot input.
 - `graph.group_sum(values, codes, axis, over=...)` is the same operation in
   the `graph` helpers.
+
+### Positions along an axis
+
+`graph.positions(axis)` is a value over `axis` whose value at each member is
+its position, 0 to n-1. With `take`, it turns label codes into positions,
+for a function that addresses the members of an axis by position:
+
+```python
+NODE = DomainAxis("node", type=SetType())
+DATA_NODE = DomainAxis("node", type=SetType(labels=("a", "b", "c", "d")))
+EDGE = DomainAxis("edge", type=SetType(length=3))
+
+capacity = ConstIndex("capacity", np.array([5.0, 8.0, 2.0, 4.0]), axes=(DATA_NODE,))
+target = ConstIndex("target", np.array(["b", "c", "b"]), axes=(EDGE,))
+target_position = Index("target position", graph.positions(NODE).take(target, axis=NODE), axes=(EDGE,))
+```
+
+- The length of `axis` is the evaluation's, as for `group_sum`: here the
+  model declares `NODE` generic and `capacity`, over the same axis as the
+  data declares it (`DATA_NODE`), gives its labels; the
+  positions are `[1, 2, 1]`. If no value gives a length, the evaluation
+  raises `ValueError`.
+- The value is integers, and does not vary across parameters or ensemble
+  members.
 
 ## Model
 

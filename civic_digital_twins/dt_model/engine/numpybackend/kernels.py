@@ -13,8 +13,9 @@ reach without duplicating it — two independent copies would drift the first
 time either one got a bugfix or optimization the other didn't. This module is
 that one place.
 
-``expand_to_extent``, ``replace_axes``, ``take``, ``group_sum``, ``to_signature`` and
-``from_signature`` are shared for the same reason: the executor applies them
+``expand_to_extent``, ``replace_axes``, ``take``, ``group_sum``,
+``positions``, ``evaluation_axis``, ``to_signature`` and ``from_signature``
+are shared for the same reason: the executor applies them
 (the first to the operand of every axis-aware operator, the last two around
 a function with a declared axis signature), and the debug codegen must
 render those calls for the printed code to reproduce the evaluation.
@@ -26,9 +27,22 @@ import from here.
 
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Sequence
+
 import numpy as np
 
-from ...axes import BoundaryCondition, Constant, Linear, Nearest, Neumann, Wrap
+from ...axes import (
+    Axis,
+    BoundaryCondition,
+    Constant,
+    Linear,
+    Nearest,
+    Neumann,
+    Wrap,
+    declared_labels,
+    declared_length,
+    refine_axis,
+)
 from ..frontend.graph import take_positions
 
 
@@ -203,6 +217,39 @@ def take(
     arr = arr.reshape((1,) * (ndim - arr.ndim) + arr.shape)
     positions = positions.reshape((1,) * (ndim - positions.ndim) + positions.shape)
     return np.take_along_axis(arr, positions, axis=ndim + axis)
+
+
+def evaluation_axis(
+    axis: Axis, position: int, domain_axes: Sequence[Axis], domain_extents: Sequence[int], *, operation: str
+) -> tuple[int, tuple[str, ...] | None]:
+    """Return the length and the labels of *axis* in an evaluation.
+
+    The declaration of *axis* is merged with the evaluation's axis at
+    *position* (a negative offset into *domain_axes*); the length is the
+    evaluation's resolved one (*domain_extents*), or else the merged
+    declaration's.
+
+    Raises
+    ------
+    ValueError
+        If the axis has no length: neither the evaluation nor a declaration
+        gives one.
+    """
+    merged = refine_axis(domain_axes[position], axis)
+    length = domain_extents[position] if domain_extents else declared_length(merged)
+    if length is None:
+        raise ValueError(
+            f"{operation}: axis {axis.name!r} has no length in this evaluation; declare it on the axis passed "
+            f"to {operation}, or on a value over the axis (e.g. type=SetType(labels=...))."
+        )
+    return length, declared_labels(merged)
+
+
+def positions(*, axis: int, length: int, n_domain: int) -> np.ndarray:
+    """Return the positions 0 to *length* - 1 along the DOMAIN dimension *axis*, size 1 along the others."""
+    shape = [1] * n_domain
+    shape[axis] = length
+    return np.arange(length).reshape(shape)
 
 
 def group_sum(
