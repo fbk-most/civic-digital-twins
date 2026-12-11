@@ -20,7 +20,9 @@ maintainers should follow the workflow in the [README](../README.md)
 - `dev` is the integration branch.
 - "Automatically delete head branches" is enabled, so feature branches are
   removed when their PR is merged. `dev` and `main` are protected against
-  deletion by their rulesets.
+  deletion by their rulesets, but the admin bypass lets the merge of the
+  `dev → main` release PR delete `dev`; README "Releasing", Step 4,
+  recreates it.
 - Anyone with write access can push feature branches and open PRs into
   `dev`; only repository admins can update `main` (see Rulesets).
 - `hotfix/**` and `backport/**` branches are not covered by a ruleset.

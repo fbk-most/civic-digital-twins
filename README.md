@@ -388,9 +388,15 @@ After the release is published, bring `dev` up to `main`'s tip, which now
 also contains the release merge commit:
 
 ```bash
-git checkout dev && git pull
+git checkout dev && git fetch origin
 git merge --ff-only origin/main
 ```
+
+Merging the release PR deletes `dev` on GitHub: the repository deletes a
+PR's head branch on merge, and an admin's merge bypasses the ruleset that
+protects `dev` from deletion. The local `dev` keeps every commit, and the
+push at the end of this step recreates the branch; until then, `git pull`
+on `dev` fails, hence `git fetch` above.
 
 Do not push `dev` yet: the next commit restores the `+dev` marker, and `dev`
 is pushed once, with it on top. Don't merge feature PRs into `dev` between
