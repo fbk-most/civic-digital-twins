@@ -620,6 +620,34 @@ def test_iter_node_deps_laplacian():
     assert fc in m._node_functions
 
 
+def test_iter_node_deps_take():
+    """function_call reachable through the codes of a take node is claimed."""
+    from civic_digital_twins.dt_model.axes import DOMAIN, Axis
+
+    p = graph.placeholder("inp", default_value=1.0)
+    fc = graph.function_call("solve", p)
+    axis = Axis("kind", DOMAIN)
+    looked_up = graph.take(graph.constant(1.0).broadcast(axis), fc, axis)
+    inp_idx = Index("inp", p)
+    functor = NumpyBackend.adapt(lambda x: x)
+    m = _simple_model_with_output(looked_up, inp_idx, functor)
+    assert fc in m._node_functions
+
+
+def test_iter_node_deps_group_sum():
+    """function_call reachable through the codes of a group_sum node is claimed."""
+    from civic_digital_twins.dt_model.axes import DOMAIN, Axis, DomainAxis, SetType
+
+    p = graph.placeholder("inp", default_value=1.0)
+    fc = graph.function_call("solve", p)
+    entity = Axis("entity", DOMAIN)
+    summed = graph.group_sum(graph.constant(1.0), fc.broadcast(entity), DomainAxis("kind", type=SetType(length=2)))
+    inp_idx = Index("inp", p)
+    functor = NumpyBackend.adapt(lambda x: x)
+    m = _simple_model_with_output(summed, inp_idx, functor)
+    assert fc in m._node_functions
+
+
 # ---------------------------------------------------------------------------
 # _build_node_functions_map: early return and diamond traversal
 # ---------------------------------------------------------------------------

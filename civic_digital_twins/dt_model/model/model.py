@@ -880,11 +880,13 @@ def _iter_node_deps(node: graph.Node) -> list[graph.Node]:
         for branch_nodes in node.branch_map.values():
             deps.extend(branch_nodes)
         return deps
-    if isinstance(node, (graph.ProjectionOp, graph.AxisOp, graph.laplacian, graph.broadcast_to)):
+    if isinstance(node, (graph.ProjectionOp, graph.AxisOp, graph.laplacian, graph.broadcast_to, graph.replace_axes)):
         return [node.node]
+    if isinstance(node, (graph.take, graph.group_sum)):
+        return [node.node, node.codes]
     if isinstance(node, graph.function_call):
         return list(node.args) + list(node.kwargs.values())
-    # Leaf nodes: constant, placeholder, array_constant, array_placeholder.
+    # Leaf nodes: constant, placeholder, array_constant, array_placeholder, positions.
     return []
 
 

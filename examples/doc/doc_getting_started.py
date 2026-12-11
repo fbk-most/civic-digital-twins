@@ -18,6 +18,7 @@ from civic_digital_twins.dt_model import (
     inputs,
     outputs,
 )
+from civic_digital_twins.dt_model.axes import TIME_AXIS
 
 # ---------------------------------------------------------------------------
 # getting-started.md §1 — Define the model (@define + compute())
@@ -80,7 +81,7 @@ ensemble = DistributionEnsemble(scenario, size=1000)
 result = Evaluation(scenario).evaluate(ensemble=ensemble)
 
 co2_samples = result[co2]          # np.ndarray, shape (1000,)
-co2_mean = result.expected_value(co2) # scalar
+co2_mean = result.expected(co2).values # scalar
 
 assert co2_samples.shape == (1000,)
 assert 0 < co2_mean < 200, f"Unexpected CO2 mean: {co2_mean:.1f}"
@@ -119,7 +120,9 @@ ts_model = TsModel(inputs=TsModel.Inputs())
 result = Evaluation(Scenario(ts_model)).evaluate(
     functions={
         "smooth": NumpyBackend.adapt(
-            lambda ts: np.convolve(ts, np.ones(3) / 3, mode="same")
+            lambda ts: np.apply_along_axis(np.convolve, -1, ts, np.ones(3) / 3, mode="same"),
+            input_axes=((TIME_AXIS,),),
+            output_axes=(TIME_AXIS,),
         )
     },
 )

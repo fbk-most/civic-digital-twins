@@ -6,7 +6,7 @@
 |--------------|------------------------------------------------|
 | Author       | [@bassosimone](https://github.com/bassosimone) |
 | Co-authors   | [@pistore](https://github.com/pistore)         |
-| Last-Updated | 2026-09-22                                     |
+| Last-Updated | 2026-12-10                                     |
 | Status       | Draft                                          |
 | Approved-By  | N/A                                            |
 
@@ -159,6 +159,7 @@ Additional backends will take the `<backend>backend` name. For example:
 | [`frontend/graph.py`](../../civic_digital_twins/dt_model/engine/frontend/graph.py) | Node types and gradually-typed DSL. |
 | [`frontend/linearize.py`](../../civic_digital_twins/dt_model/engine/frontend/linearize.py) | Topological sorting. |
 | [`numpybackend/executor.py`](../../civic_digital_twins/dt_model/engine/numpybackend/executor.py) | Main executor interface. |
+| [`numpybackend/kernels.py`](../../civic_digital_twins/dt_model/engine/numpybackend/kernels.py) | NumPy implementations of the operators that are not plain NumPy calls, shared by the executor and the generated code. |
 | [`numpybackend/numpy_ast.py`](../../civic_digital_twins/dt_model/engine/numpybackend/numpy_ast.py) | Graph-to-NumPy AST translation (debugging). |
 
 ## Overall Data Flow
@@ -429,9 +430,17 @@ All axis reduction operators reduce `node` along a semantic
 [`Axis`](../../civic_digital_twins/dt_model/axes.py),
 with the reduced axis *preserved* as size 1 (keepdims
 semantics). There is no default; callers always pass `axis=` explicitly,
-e.g. `axis=TIME_AXIS`. The NumPy backend currently only supports
-reducing along `TIME_AXIS` — passing any other `Axis` raises
-`UnsupportedOperation` at evaluation time.
+e.g. `axis=TIME_AXIS`. The axis must be one of the DOMAIN axes of the
+evaluation; the NumPy backend raises `UnsupportedOperation` otherwise.
+
+A reduction ranges over the axis's full length, including where the operand
+is stored with size 1 along it (a value constant along the axis): the sum of
+a constant 10 over an axis of length 4 is 40. The same holds for the
+per-axis operators (`shift`, `roll`, `cumulative`, `diff`, `gradient`,
+`laplacian`). Over an axis of length 0, `sum` and `count_nonzero` give 0,
+`prod` 1, `any` `False`, `all` `True`; `mean`, `std`, `var` and `median`
+give NaN (NumPy's behaviour); `min`, `max` and `quantile` raise
+`ValueError`.
 
 Each operator is also available as a same-named method directly on
 `graph.Node` — `node.sum(axis=TIME_AXIS)` is equivalent to
@@ -465,7 +474,10 @@ way to use axis reduction operations at the model layer. Unlike the
 index's unique DOMAIN axis, raising if there isn't exactly one (see
 [`GenericIndex`](dd-cdt-model.md#genericindex)). The same distinction
 applies to the per-axis operators `shift()`, `roll()`, `diff()`, and
-`cumulative()`, also mirrored on `graph.Node` with `axis` required.
+`cumulative()`, also mirrored on `graph.Node` with `axis` required. These
+follow the order of the positions along the axis, so they raise
+`ValueError` on an axis typed `SetType`, whose members have no order — the
+node classes (`graph.shift`, `graph.roll`, `graph.cumulative`) included.
 
 > **Note on keepdims semantics.**
 > All axis reduction operations always preserve the reduced axis as a size-1 dimension.
@@ -475,9 +487,9 @@ applies to the per-axis operators `shift()`, `roll()`, `diff()`, and
 #### Broadcasting
 
 `node.broadcast(*axes)` returns a node considered to also carry each axis
-in *axes* not already present in `node.output_axes`, with implicit size-1
-extent along the new ones — `graph.broadcast_to` under the hood, or `node`
-itself unchanged if every axis is already there. It exists because a
+in *axes* not already present in `node.output_axes`, its value constant
+along the new ones, each over its full length — `graph.broadcast_to` under
+the hood, or `node` itself unchanged if every axis is already there. It exists because a
 formula's `output_axes` is *inferred*, not declared: `Index(..., axes=...)`
 only *verifies* the inference (see [`Index`](dd-cdt-model.md#index)), so
 there is no way to make a node carry an axis it doesn't structurally
@@ -497,12 +509,75 @@ leaf-padding convention it implements (every `array_constant`/
 `array_placeholder` is padded to the full domain block when read, and
 ordinary numpy broadcasting preserves that padding through every
 downstream computed node) — so `_eval_broadcast_to` is a pure passthrough
-there. A different backend without that convention would be free to
+there, and the axis-aware operators expand an operand stored at size 1 to
+the axis's length (resolved for each evaluation before it runs) as a
+read-only view. A different backend without that convention would be free to
 implement `broadcast_to` as an actual reshape instead; nothing in the
 frontend's contract rules that out.
 
 `GenericIndex.broadcast(*axes)` delegates to the same-named `graph.Node`
 method, exactly like the axis reduction methods above.
+
+#### Replacing axes
+
+`node.replace_axis(old, new)` and `node.replace_axes({old: new, ...})`
+return a `graph.replace_axes` node: the same value, carried by other DOMAIN
+axes. Each target takes its source's place in `output_axes`, refined with
+what the source declares (`axes.replaced_axis`); all pairs apply at once, so
+`{a: b, b: a}` swaps two axes. The node must carry every source, and no
+target that is not also a source; types must merge by refinement. A source
+and its target have one length in an evaluation. The NumPy backend
+evaluates the node as a transposed view of the DOMAIN block
+(`kernels.replace_axes`). `GenericIndex.replace_axis`/`replace_axes`
+delegate to these methods; see
+[Moving a value between axes](dd-cdt-model.md#moving-a-value-between-axes).
+
+#### Looking up along an axis
+
+`graph.take(node, codes, axis)` (or `node.take(codes, axis)`) reads `node`
+along the DOMAIN axis `axis` at the positions `codes` name, as
+`numpy.take`. Its `output_axes` are the node's with `axis` replaced, in
+place, by the axes of `codes`; an axis carried by both appears once. The
+node must carry `axis` and `codes` must not. On an axis declaring labels,
+codes are labels, otherwise integer positions (`graph.take_positions`
+converts and checks them). The labels are the evaluation's: the backend
+merges `axis` with the evaluation's axis of that name. Constant codes are
+checked when the node is built as far as the evaluation cannot change
+(`graph.check_constant_codes`). 
+The NumPy backend expands the table to full extent along the axis,
+then gathers with `np.take_along_axis`, broadcasting the table and the codes
+along every other dimension (`kernels.take`). `GenericIndex.take` delegates
+to this method; see
+[Looking up a table at each entity's category](dd-cdt-model.md#looking-up-a-table-at-each-entitys-category).
+
+#### Adding up into the members of an axis
+
+`graph.group_sum(node, codes, axis, over=...)` (or
+`node.group_sum(codes, axis, over=...)`) is the mirror of `take`: it adds up
+`node` into the positions along the DOMAIN axis `axis` that `codes` name.
+`over` lists the DOMAIN axes of `codes` to add up along (by default, the one
+DOMAIN axis `codes` carries). Its `output_axes` are those of the node and
+the codes, with the axes in `over` replaced by `axis`; its
+`axis_arguments` are `axis` and the axes in `over`. Neither the node nor
+the codes may carry `axis`, which may be declared generic: the length and
+the labels come from the evaluation (`kernels.evaluation_axis` merges the
+axis with the evaluation's and takes its resolved length). Codes are
+converted and checked as for `take` (`graph.take_positions`; constant codes
+at construction with `graph.check_constant_codes`). The NumPy
+backend expands the node and the codes to full extent along the axes in
+`over`, then adds each value into its position with `np.add.at`,
+broadcasting along every other dimension (`kernels.group_sum`).
+`GenericIndex.group_sum` delegates to this method; see
+[Adding up entity values into the members of an axis](dd-cdt-model.md#adding-up-entity-values-into-the-members-of-an-axis).
+
+#### Positions along an axis
+
+`graph.positions(axis)` is a node with no operand over the DOMAIN axis
+`axis`, whose value is the position of each member, 0 to n-1. Its length
+is the evaluation's, as for `group_sum`. The NumPy backend builds it with
+`np.arange`, with size 1 along the other DOMAIN dimensions and no
+leading dimensions (`kernels.positions`). See
+[Positions along an axis](dd-cdt-model.md#positions-along-an-axis).
 
 #### Accepting Index-Like Objects: the `HasNode` Protocol
 
@@ -991,6 +1066,77 @@ two independently-constructed sub-models that both call
 functor without colliding — this is how the `@functions` model-layer
 contract decorator (construction-time binding) coexists with the
 evaluate-time `functions=` dict shown here.
+
+### Axis Signatures: `input_axes` and `output_axes`
+
+Without a signature, a function receives each argument as the evaluation
+lays it out: the parameter and ensemble dimensions first, then one dimension
+for every DOMAIN axis of the evaluation, in the evaluation's order, with
+size 1 along the axes the argument does not vary on. Which position holds
+which axis then depends on the other axes of the model.
+
+`NumpyBackend.adapt(fn, input_axes=..., output_axes=...)` declares the
+DOMAIN axes the function works on, in the order it addresses them:
+`input_axes` holds one tuple per argument (positional arguments first,
+then keyword arguments), `output_axes` the axes of the result. With a
+signature:
+
+- each argument arrives with the parameter and ensemble dimensions first,
+  then its declared axes in the declared order, each at the axis's full
+  length; the other DOMAIN axes are removed;
+- the function returns the leading dimensions (or size 1, or none, along
+  them), then its `output_axes` in the declared order, and the executor
+  places the result in the evaluation's layout.
+
+There may be zero, one or two leading dimensions, so the function
+addresses its declared axes from the end: `axis=-1` is the last declared
+axis, `v[..., 0]` its first position.
+
+```python
+from civic_digital_twins.dt_model.axes import TIME_AXIS, DomainAxis
+
+ZONE = DomainAxis("zone")
+inflow = graph.array_constant(np.arange(12.0).reshape(3, 4), axes=(ZONE, TIME_AXIS))
+
+# Written for (zone, time): axis=-1 is time.
+peak = executor.NumpyBackend.adapt(
+    lambda v: v.max(axis=-1),
+    input_axes=((ZONE, TIME_AXIS),),
+    output_axes=(ZONE,),
+)
+peak_by_zone = graph.function_call("peak", inflow, functor=peak)
+
+# The evaluation lays its DOMAIN axes out as (time, zone).
+state = executor.State(
+    {},
+    functions={"peak": peak},
+    domain_axes=(TIME_AXIS, ZONE),
+    domain_extents=(4, 3),
+)
+executor.evaluate_nodes(state, *linearize.forest(peak_by_zone))
+assert state.values[peak_by_zone].tolist() == [[3.0, 7.0, 11.0]]
+```
+
+Passing the functor as `functor=` to `graph.function_call` checks the
+signature when the graph is built: each argument must carry exactly the
+axes declared for it, in any order, and the call's `output_axes` are the
+declared ones. A functor supplied only at evaluation applies its signature
+too, provided its `output_axes` are among the axes the call carries; when
+both declare one, the two must be equal.
+
+A partial declaration is completed only where there is one way to do it:
+`input_axes` alone, when every argument is declared over the same axes in
+the same order (the result carries them, in that order); `output_axes`
+alone, when no argument carries more than one axis. Otherwise
+`ValueError` asks for the missing half.
+
+Every function result is checked against the evaluation's layout:
+dimensions before the DOMAIN axes that do not broadcast to the arguments',
+or a size other than 1 or the axis's length, raise `InvalidFunctionResult`
+(a `ValueError`) naming the function and the axis. With
+`DTMODEL_ENGINE_FLAGS=trace`, the printed code lays out the arguments with
+`_to_signature` and the result with `_from_signature`, as the executor
+does.
 
 ## Error Handling
 

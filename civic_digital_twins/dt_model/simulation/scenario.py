@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 import numpy as np
 
+from ..axes import validate_value_shape
 from ..engine.frontend import graph
 from ..model.index import (
     CategoricalIndex,
@@ -66,19 +67,21 @@ class Scenario:
         Index type                    │ float  str  ndarray  Distribution  dict[str,float]  list[str]
         ────────────────────────────-─┼──────────────────────────────────────────────────────────────
         Index (no axes=)              │  ✓     ✗      ✗         ✗              ✗               ✗
-        Index(axes=(...)) / Timeseries│  ✗     ✗      ✓(n-D)†   ✗              ✗               ✗
+        Index(axes=(...)) / Timeseries│  ✗     ✗      ✓†        ✗              ✗               ✗
         ConstIndex / ConstTimeseries  │  ✗     ✗      ✗         ✗              ✗               ✗
         DistributionIndex             │  ✗     ✗      ✗         ✓              ✗               ✗
         ConditionalDistributionIndex  │  ✗     ✗      ✗         ✗              ✗               ✗
         CategoricalIndex              │  ✗     ✓*     ✗         ✗              ✓**             ✓***
-        ConditionalCategoricalIndex   │  ✗     ✓*     ✗         ✗              ✗               ✗
+        ConditionalCategoricalIndex   │  ✗     ✓*     ✗         ✗              ✓**             ✓***
 
         † an ndarray whose rank equals len(idx.axes), one dimension per declared
           axis in declaration order (so 1-D for a TimeseriesIndex)
         * str must be in idx.support
         ** dict keys must be a non-empty subset of idx.support, positive probs summing to 1.0
-        *** list must be a non-empty subset of idx.support; original model probabilities are
-            renormalised over the listed outcomes and stored as dict[str, float]
+        *** list must be a non-empty subset of idx.support, without repetitions; for a
+            CategoricalIndex the model probabilities are renormalised over the listed
+            outcomes and stored as dict[str, float]; for a ConditionalCategoricalIndex
+            the list is stored as given
 
         Method behaviour for accepted overrides:
 
@@ -101,10 +104,39 @@ class Scenario:
         CategoricalIndex, list          │ present           —              —                       renormalized dict
         CondCategorical, no override    │ present           —              —                       None
         CondCategorical, str            │ absent            asarray(str)   —                       {str: 1.0}
+        CondCategorical, dict           │ present           —              —                       override dict
+        CondCategorical, list           │ present           —              —                       None
 
         Indexes declared in ``parameter_axes`` are always absent from
         :meth:`abstract_indexes` regardless of override type; they are
         excluded before this table is consulted.
+
+    Categorical overrides: evidence and model changes
+    -------------------------------------------------
+    The categoricals of a model define a joint distribution (a
+    :class:`~model.index.ConditionalCategoricalIndex` through its conditional
+    probabilities given its parents). Their overrides are of two kinds:
+
+    * A ``str`` or a ``list[str]`` is **evidence**: the event that the index
+      takes that outcome, or one of those outcomes. The scenario's
+      distribution is the model's, **conditioned** on all its evidence: every
+      categorical is updated by Bayes' rule, the ancestors of the overridden
+      index included. With ``P(season = july) = 0.5``,
+      ``P(rainy | july) = 0.3`` and ``P(rainy | august) = 0.2``, the override
+      ``{weather: "rainy"}`` gives ``P(july | rainy) = 0.15 / 0.25 = 0.6``.
+      For a categorical without parents, conditioning restricts and
+      renormalises its own probabilities, and leaves the others unchanged.
+    * A ``dict[str, float]`` is a **model change**: it replaces the index's
+      probabilities, before any conditioning. For a
+      :class:`~model.index.ConditionalCategoricalIndex` it replaces the
+      conditional probabilities with the same ones for every outcome of its
+      parents, so the index does not depend on them.
+
+    Conditioning is not an **intervention**, which would force the outcome
+    and leave the ancestors' probabilities unchanged (season keeping 0.5
+    above): evidence on an index with parents changes the probabilities of
+    its parents. :class:`~simulation.ensemble.CrossProductEnsemble`
+    enumerates the conditioned joint distribution.
 
     Examples
     --------
@@ -175,8 +207,9 @@ class Scenario:
             # Domain-carrying Index (including TimeseriesIndex, whose declared
             # axes are (time,)): the override must be an ndarray whose rank
             # matches the declared axes, since each dimension is zipped against
-            # one axis.  Distribution/categorical indexes declare no axes and
-            # fall through to their own checks below.
+            # one axis, and whose sizes match the axes' declared lengths.
+            # Distribution/categorical indexes declare no axes and fall
+            # through to their own checks below.
             if isinstance(idx, Index) and idx.axes:
                 expected = len(idx.axes)
                 if not isinstance(val, np.ndarray) or val.ndim != expected:
@@ -187,6 +220,7 @@ class Scenario:
                         f"{expected}-D ndarray over axes ({axis_names}); "
                         f"got {type(val).__name__!r}{shape_info}."
                     )
+                validate_value_shape(f"Override for {type(idx).__name__} {idx.name!r}", idx.axes, val.shape)
                 continue
 
             # DistributionIndex: only Distribution override allowed.
@@ -206,68 +240,9 @@ class Scenario:
                     f"To change the conditional mapping, supply a model variant with a different factory."
                 )
 
-            # CategoricalIndex: str (concrete pin) or dict[str, float] (new weights),
-            # both must preserve the declared support.
-            if isinstance(idx, CategoricalIndex):
-                if isinstance(val, str):
-                    if val not in idx.support:
-                        raise ValueError(
-                            f"Override {val!r} is not in the support of CategoricalIndex {idx.name!r}: {idx.support!r}."
-                        )
-                elif isinstance(val, list):
-                    # list[str]: restrict to subset and renormalise original model probabilities.
-                    if not val:
-                        raise ValueError(f"Override list for CategoricalIndex {idx.name!r} must not be empty.")
-                    unknown = [v for v in val if v not in idx.support]
-                    if unknown:
-                        raise ValueError(
-                            f"Override list for CategoricalIndex {idx.name!r} contains outcomes "
-                            f"outside its support {sorted(idx.support)!r}: {sorted(unknown)!r}."
-                        )
-                    # Renormalise original model probabilities over the restricted subset.
-                    total = sum(idx.outcomes[v] for v in val)
-                    self._overrides[idx] = {v: idx.outcomes[v] / total for v in val}
-                elif isinstance(val, dict):
-                    keys, support = set(val.keys()), set(idx.support)
-                    if not keys:
-                        raise ValueError(f"Override dict for CategoricalIndex {idx.name!r} must not be empty.")
-                    extra = keys - support
-                    if extra:
-                        raise ValueError(
-                            f"Override dict for CategoricalIndex {idx.name!r} contains keys outside its support "
-                            f"{sorted(support)!r}: {sorted(extra)!r}."
-                        )
-                    non_positive = [k for k, p in val.items() if p <= 0]
-                    if non_positive:
-                        raise ValueError(
-                            f"Override dict for CategoricalIndex {idx.name!r}: all probabilities must be strictly "
-                            f"positive; non-positive keys: {non_positive}."
-                        )
-                    if not np.isclose(sum(val.values()), 1.0):
-                        raise ValueError(
-                            f"Override dict for CategoricalIndex {idx.name!r}: probabilities must sum to 1.0; "
-                            f"got {sum(val.values())}."
-                        )
-                else:
-                    raise TypeError(
-                        f"Override for CategoricalIndex {idx.name!r} must be a str (concrete outcome), "
-                        f"list[str] (restriction subset — renormalises original probabilities), or "
-                        f"dict[str, float] (explicit new probabilities); got {type(val).__name__!r}."
-                    )
-                continue
-
-            # ConditionalCategoricalIndex: only str (concrete pin) is allowed.
-            if isinstance(idx, ConditionalCategoricalIndex):
-                if not isinstance(val, str):
-                    raise TypeError(
-                        f"Override for ConditionalCategoricalIndex {idx.name!r} must be a str (concrete outcome); "
-                        f"got {type(val).__name__!r}."
-                    )
-                if val not in idx.support:
-                    raise ValueError(
-                        f"Override {val!r} is not in the support of "
-                        f"ConditionalCategoricalIndex {idx.name!r}: {idx.support!r}."
-                    )
+            # Categorical indexes: str or list[str] (evidence), dict[str, float] (new probabilities).
+            if isinstance(idx, CategoricalIndex | ConditionalCategoricalIndex):
+                self._overrides[idx] = _checked_categorical_override(idx, val)
                 continue
 
             # Plain scalar Index: only scalar override allowed (no Distribution, no array).
@@ -355,10 +330,18 @@ class Scenario:
         Checks ``overrides`` first.  Return value depends on index type and override:
 
         * :class:`~model.index.CategoricalIndex`, no override → ``idx.outcomes``.
-        * :class:`~model.index.CategoricalIndex`, ``dict`` override → the override dict.
+        * Either type, ``dict`` override → the override dict (for a
+          :class:`~model.index.ConditionalCategoricalIndex`, its probabilities
+          for every outcome of the parents). A ``list`` override of a
+          :class:`~model.index.CategoricalIndex` is stored as such a dict.
         * Either type, ``str`` override (concrete pin) → singleton ``{val: 1.0}``.
-        * :class:`~model.index.ConditionalCategoricalIndex`, no override → ``None``
-          (no unconditional outcomes dict; the ensemble uses ``idx.outcomes_for(...)``).
+        * :class:`~model.index.ConditionalCategoricalIndex`, no override or a
+          ``list`` override → ``None``: its probabilities depend on its
+          parents.
+
+        These are the outcomes the scenario allows, not the conditioned
+        distribution: a ``str`` override is evidence that also changes the
+        probabilities of the parents (see the class docstring).
 
         Parameters
         ----------
@@ -370,7 +353,8 @@ class Scenario:
         -------
         dict[str, float] or None
             The outcome probability mapping, or ``None`` when *idx* is a
-            :class:`~model.index.ConditionalCategoricalIndex` with no concrete pin.
+            :class:`~model.index.ConditionalCategoricalIndex` whose
+            probabilities depend on its parents.
         """
         val = self._overrides.get(idx)
         if isinstance(val, str):
@@ -380,6 +364,53 @@ class Scenario:
         if isinstance(idx, CategoricalIndex):
             return idx.outcomes
         return None  # ConditionalCategoricalIndex with no override: no simple outcomes dict
+
+    def _outcomes_for(
+        self, idx: CategoricalIndex | ConditionalCategoricalIndex, **parent_values: str
+    ) -> dict[str, float]:
+        """Return the probabilities of *idx*'s outcomes allowed by this scenario, not renormalised.
+
+        The probabilities are the model's (``idx.outcomes``, or
+        ``idx.outcomes_for(**parent_values)`` for a
+        :class:`~model.index.ConditionalCategoricalIndex`), or those of a
+        ``dict`` override, which replaces them. A ``str`` or ``list[str]``
+        override (evidence) keeps only the outcomes it allows, **without
+        renormalising**: their sum is the probability of the evidence given
+        the parents, which an ensemble needs to condition the parents on it
+        (see *Categorical overrides* in the class docstring). A ``str``
+        override on a :class:`~model.index.CategoricalIndex`, which has no
+        parents, gives ``{val: 1.0}``: the probability of the evidence is
+        then a constant factor, and the index may be weight-free.
+
+        Parameters
+        ----------
+        idx:
+            A categorical index of this scenario's model.
+        **parent_values:
+            The outcome of each parent, keyed by parent name; required for a
+            :class:`~model.index.ConditionalCategoricalIndex` without a
+            ``dict`` override.
+
+        Returns
+        -------
+        dict[str, float]
+            The allowed outcomes, in the order of the probabilities they come
+            from, with their probabilities.
+        """
+        val = self._overrides.get(idx)
+        if isinstance(val, str) and isinstance(idx, CategoricalIndex):
+            return {val: 1.0}
+        if isinstance(val, dict):
+            base = val
+        elif isinstance(idx, ConditionalCategoricalIndex):
+            base = idx.outcomes_for(**parent_values)
+        else:
+            base = idx.outcomes
+        if isinstance(val, str):
+            return {val: base[val]}
+        if isinstance(val, list):
+            return {k: p for k, p in base.items() if k in val}
+        return dict(base)
 
     def abstract_indexes(self) -> list[GenericIndex]:
         """Return indexes that are abstract from this scenario's perspective.
@@ -391,9 +422,13 @@ class Scenario:
         * A :class:`~model.index.DistributionIndex` overridden with a **different**
           :class:`~model.index.Distribution` — ``effective_distribution`` returns
           the override distribution.
-        * A :class:`~model.index.CategoricalIndex` overridden with a
-          ``dict[str, float]`` (new probability weights) — ``effective_outcomes``
-          returns the override probabilities.
+        * A categorical overridden with a ``dict[str, float]`` (new probability
+          weights) or a ``list[str]`` (a set of allowed outcomes).
+
+        A categorical fixed to one outcome (a ``str``) is not listed: its value
+        is concrete. An ensemble conditioning on it, as
+        :class:`~simulation.ensemble.CrossProductEnsemble` does, enumerates it
+        all the same (see *Categorical overrides*).
 
         Indexes whose effective value is a concrete scalar or string (either because
         the model defines them that way, or because the scenario overrides them) are
@@ -409,7 +444,7 @@ class Scenario:
 
         for idx in self._model.abstract_indexes():
             override = self._overrides.get(idx)
-            if override is not None and not isinstance(override, (Distribution, dict)):
+            if override is not None and not isinstance(override, (Distribution, dict, list)):
                 # Concretely overridden (scalar or str) — handled by base_substitutions; skip.
                 continue
             if id(idx) in parameter_axis_ids:
@@ -453,8 +488,70 @@ class Scenario:
             if val is None and isinstance(idx, Index):
                 val = idx.concrete_default  # type: ignore[assignment]  # Scalar ⊄ DomainValue
 
-            if val is None or isinstance(val, (Distribution, dict, graph.Node)):
+            if val is None or isinstance(val, (Distribution, dict, list, graph.Node)):
                 continue  # no concrete value or formula node; ensemble's responsibility
 
             subs[idx.node] = np.asarray(val)
         return subs
+
+
+def _checked_categorical_override(
+    idx: CategoricalIndex | ConditionalCategoricalIndex, val: object
+) -> str | list[str] | dict[str, float]:
+    """Validate a categorical override and return the form the scenario stores.
+
+    A ``str`` must be in the support. A ``list[str]`` must be a non-empty
+    subset of the support without repetitions; for a :class:`CategoricalIndex`
+    it is stored as the model probabilities renormalised over it (equivalent
+    to conditioning on it, for an index without parents), for a
+    :class:`ConditionalCategoricalIndex` as the list itself, since its
+    probabilities depend on the parents. A ``dict[str, float]`` must have
+    keys in the support and strictly positive probabilities summing to 1.0.
+    """
+    kind = type(idx).__name__
+    support = idx.support
+    if isinstance(val, str):
+        if val not in support:
+            raise ValueError(f"Override {val!r} is not in the support of {kind} {idx.name!r}: {support!r}.")
+        return val
+    if isinstance(val, list):
+        if not val:
+            raise ValueError(f"Override list for {kind} {idx.name!r} must not be empty.")
+        unknown = [v for v in val if v not in support]
+        if unknown:
+            raise ValueError(
+                f"Override list for {kind} {idx.name!r} contains outcomes outside its support "
+                f"{sorted(support)!r}: {sorted(unknown)!r}."
+            )
+        repeated = sorted({v for v in val if val.count(v) > 1})
+        if repeated:
+            raise ValueError(f"Override list for {kind} {idx.name!r} repeats outcomes: {repeated!r}.")
+        if isinstance(idx, CategoricalIndex):
+            total = sum(idx.outcomes[v] for v in val)
+            return {v: idx.outcomes[v] / total for v in val}
+        return list(val)
+    if isinstance(val, dict):
+        keys = set(val)
+        if not keys:
+            raise ValueError(f"Override dict for {kind} {idx.name!r} must not be empty.")
+        extra = keys - set(support)
+        if extra:
+            raise ValueError(
+                f"Override dict for {kind} {idx.name!r} contains keys outside its support "
+                f"{sorted(support)!r}: {sorted(extra)!r}."
+            )
+        non_positive = [k for k, p in val.items() if p <= 0]
+        if non_positive:
+            raise ValueError(
+                f"Override dict for {kind} {idx.name!r}: all probabilities must be strictly "
+                f"positive; non-positive keys: {non_positive}."
+            )
+        if not np.isclose(sum(val.values()), 1.0):
+            raise ValueError(
+                f"Override dict for {kind} {idx.name!r}: probabilities must sum to 1.0; got {sum(val.values())}."
+            )
+        return dict(val)
+    raise TypeError(
+        f"Override for {kind} {idx.name!r} must be a str (an outcome), list[str] (a set of outcomes) "
+        f"or dict[str, float] (new probabilities); got {type(val).__name__!r}."
+    )

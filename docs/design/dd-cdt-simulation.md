@@ -5,7 +5,7 @@
 |              | Document data                                  |
 |--------------| ---------------------------------------------- |
 | Author       | [@pistore](https://github.com/pistore)         |
-| Last-Updated | 2026-09-16                                     |
+| Last-Updated | 2026-12-08                                     |
 | Status       | Draft                                          |
 | Approved-By  | N/A                                            |
 
@@ -68,7 +68,7 @@ result = Evaluation(scenario).evaluate(
     parameters={model.inputs.traffic_load: traffic_grid},
 )
 
-mean_conc = result.expected_value(model.outputs.concentration)
+mean_conc = result.expected(model.outputs.concentration).values
 ```
 
 `mean_conc` has shape `(3,)` — one expected concentration per traffic level, marginalising
@@ -99,18 +99,28 @@ Override compatibility depends on index kind:
 ```text
 Index type                   │ float  str  ndarray  Distribution  dict[str,float]  list[str]
 ─────────────────────────────┼──────────────────────────────────────────────────────────────
-Index                        │  ✓     ✗      ✗         ✗              ✗               ✗
-TimeseriesIndex              │  ✗     ✗      ✓(1-D)    ✗              ✗               ✗
+Index (no axes=)             │  ✓     ✗      ✗         ✗              ✗               ✗
+Index(axes=...) / Timeseries │  ✗     ✗      ✓†        ✗              ✗               ✗
 ConstIndex / ConstTimeseries │  ✗     ✗      ✗         ✗              ✗               ✗
 DistributionIndex            │  ✗     ✗      ✗         ✓              ✗               ✗
 ConditionalDistributionIndex │  ✗     ✗      ✗         ✗              ✗               ✗
 CategoricalIndex             │  ✗     ✓*     ✗         ✗              ✓**             ✓***
-ConditionalCategoricalIndex  │  ✗     ✓*     ✗         ✗              ✗               ✗
+ConditionalCategoricalIndex  │  ✗     ✓*     ✗         ✗              ✓**             ✓***
 
+† an array with one dimension per declared axis, in declaration order
+  (1-D for a TimeseriesIndex, 2-D for an index over (zone, time)); along
+  each, size 1 or the axis's declared length
 * str must be in idx.support
 ** dict keys must be a non-empty subset of idx.support, positive probs summing to 1.0
-*** list must be a non-empty subset of idx.support; model probabilities are renormalised
+*** list must be a non-empty subset of idx.support, without repetitions
 ```
+
+A `str` or `list` override of a categorical is evidence: the scenario's
+distribution is the model's conditioned on it, the probabilities of the
+index's ancestors included. A `dict` override replaces the index's
+probabilities (for a `ConditionalCategoricalIndex`, under every outcome of
+its parents). See "Categorical overrides: conditioning, not intervention" in
+[dd-cdt-model.md](dd-cdt-model.md).
 
 `ConstIndex` and `ConstTimeseriesIndex` cannot be overridden.
 `ConditionalDistributionIndex` cannot be overridden either — the conditional
@@ -138,7 +148,7 @@ result = Evaluation(scenario).evaluate(
 )
 ```
 
-The result has an additional PARAMETER dimension: `result.expected_value(idx)` returns a
+The result has an additional PARAMETER dimension: `result.expected(idx).values` returns a
 `(len(traffic_grid),)` array, one entry per traffic level.
 
 ### Combining overrides and parameter axes
@@ -192,7 +202,7 @@ handle.extend(
 )
 ```
 
-After this call `handle.result.expected_value(model.outputs.concentration)` has shape `(5,)`.
+After this call `handle.result.expected(model.outputs.concentration).values` has shape `(5,)`.
 
 ### Combined extension
 
@@ -327,7 +337,7 @@ class ConcentrationEvaluator(ModelEvaluator[ConcentrationModel, ConcentrationOut
         result: EvaluationResult,
     ) -> ConcentrationOutput:
         return ConcentrationOutput(
-            mean_conc=result.expected_value(self._model.outputs.concentration),
+            mean_conc=result.expected(self._model.outputs.concentration).values,
         )
 
     def input_schema(self) -> dict[str, ParameterMeta]:
@@ -491,7 +501,7 @@ class Scenario:
 Returned by `Evaluation.evaluate()` / `Evaluation.execute_plan()`, and exposed as
 `EvaluationHandle.result` / `IncrementalRun.result`.  See
 [`EvaluationResult`](dd-cdt-model.md#evaluationresult) in dd-cdt-model.md for the full
-reference (`result[idx]`, `expected_value()`, `weights`, `factorized_weights`,
+reference (`result[idx]`, `expected()`, `samples()`, `weights`, `factorized_weights`,
 `parameter_values`, `full_shape`, `layout`).  `layout` exposes the `AxisLayout` that
 enforces the canonical `(*PARAMETER, *ENSEMBLE, *DOMAIN)` dimension ordering used
 throughout this document — see the

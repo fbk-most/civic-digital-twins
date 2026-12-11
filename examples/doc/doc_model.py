@@ -152,60 +152,67 @@ def _demo_02_timeseries_index() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Block: dd-cdt-model.md — Defining your own named shape: manual FIXED_AXES subclass
+# Block: dd-cdt-model.md — Shape classes
 # ---------------------------------------------------------------------------
 
 
-def _demo_named_shape_manual_subclass() -> None:
-    """Block: manual FIXED_AXES subclass (GridIndex/ConstGridIndex)."""
-    from typing import ClassVar
-
+def _demo_shape_classes() -> None:
+    """Block: shape classes (GridIndex/ConstGridIndex/DistributionGridIndex)."""
     import numpy as np
+    from scipy import stats
 
-    from civic_digital_twins.dt_model import ConstIndex, Index
-    from civic_digital_twins.dt_model.axes import Axis, DomainAxis, SpaceType
+    from civic_digital_twins.dt_model import ConstIndex, DistributionIndex, Index
+    from civic_digital_twins.dt_model.axes import DomainAxis, SpaceType
 
     x = DomainAxis("x", type=SpaceType(spacing=1.0))
     y = DomainAxis("y", type=SpaceType(spacing=1.0))
 
-    class GridIndex(Index):
-        FIXED_AXES: ClassVar[tuple[Axis, ...]] = (x, y)
+    class GridIndex(Index, axes=(x, y)): ...
 
-        def __init__(self, name, value=None):
-            super().__init__(name, value, axes=self.FIXED_AXES)
+    class ConstGridIndex(ConstIndex, GridIndex): ...
 
-    # A Const variant follows ConstTimeseriesIndex's own pattern: multiple
-    # inheritance, ConstIndex first so it wins construction, GridIndex second
-    # purely as a shape declaration.
-    class ConstGridIndex(ConstIndex, GridIndex):
-        def __init__(self, name, value):
-            super().__init__(name, value, axes=self.FIXED_AXES)
+    class DistributionGridIndex(DistributionIndex, GridIndex): ...
 
     grid = GridIndex("grid", np.ones((2, 2)))
     const_grid = ConstGridIndex("const_grid", np.zeros((2, 2)))
+    noise = DistributionGridIndex("noise", stats.norm, {"loc": 0.0, "scale": 1.0}, shape=(2, 2))
 
     assert grid.output_axes == (x, y)
     assert const_grid.output_axes == (x, y)
+    assert noise.output_axes == (x, y)
+    assert isinstance(noise, GridIndex)
 
 
 # ---------------------------------------------------------------------------
-# Block: dd-cdt-model.md — Defining your own named shape: named_shape() factory
+# Block: dd-cdt-model.md — Shape classes: inline shapes
 # ---------------------------------------------------------------------------
 
 
-def _demo_named_shape() -> None:
-    """Block: named_shape() factory."""
-    from civic_digital_twins.dt_model.axes import DOMAIN, Axis
+def _demo_inline_shapes() -> None:
+    """Block: Annotated[Index, Axes(...)] and Annotated[DistributionIndex, Axes(...)] fields."""
+    from typing import Annotated
 
-    x, y = Axis("x", DOMAIN), Axis("y", DOMAIN)
+    import numpy as np
+    from scipy import stats
 
-    from civic_digital_twins.dt_model import named_shape
+    from civic_digital_twins.dt_model import Axes, DistributionIndex, Index, inputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType
 
-    GridIndex, ConstGridIndex, DistributionGridIndex = named_shape("Grid", (x, y))
+    tree = DomainAxis("tree")
+    species = DomainAxis("species", type=SetType(labels=("oak", "pine")))
 
-    assert GridIndex.FIXED_AXES == (x, y)
-    assert ConstGridIndex.FIXED_AXES == (x, y)
-    assert DistributionGridIndex.FIXED_AXES == (x, y)
+    @inputs
+    class ForestInputs:
+        composition: Annotated[Index, Axes(tree, species)]
+        growth: Annotated[DistributionIndex, Axes(tree)]
+
+    forest = ForestInputs(
+        composition=Index("composition", np.zeros((4, 2)), axes=(tree, species)),
+        growth=DistributionIndex("growth", stats.uniform, {"loc": 0.0, "scale": 0.1}, axes=(tree,), shape=(4,)),
+    )
+
+    assert forest.composition.output_axes == (tree, species)
+    assert forest.growth.output_axes == (tree,)
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +431,141 @@ def _demo_12_distribution_ensemble() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Categorical overrides: conditioning, not intervention
+# ---------------------------------------------------------------------------
+
+
+def _demo_categorical_conditioning() -> None:
+    """Block: fixing a conditional categorical conditions its parent by Bayes' rule."""
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, ConditionalCategoricalIndex, CrossProductEnsemble, Model, Scenario, define, inputs,
+        outputs,
+    )
+
+    season = CategoricalIndex("season", {"july": 0.5, "august": 0.5})
+    weather = ConditionalCategoricalIndex(
+        "weather", [season], ["good", "rainy"],
+        lambda season: {"good": 0.7, "rainy": 0.3} if season == "july" else {"good": 0.8, "rainy": 0.2},
+    )
+
+    @define("DemoConditioning")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            season: CategoricalIndex
+            weather: ConditionalCategoricalIndex
+
+        @outputs
+        class Outputs:
+            pass
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            return DemoModel.Outputs()
+
+    model = DemoModel(inputs=DemoModel.Inputs(season=season, weather=weather))
+    rainy = Scenario(model, overrides={weather: "rainy"})
+    ensemble = CrossProductEnsemble(rainy)
+    p_july = ensemble.ensemble_weights[0][ensemble.assignments()[season] == "july"].sum()   # 0.6
+    assert abs(p_july - 0.6) < 1e-12
+
+
+# ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Reading results by categorical outcome
+# ---------------------------------------------------------------------------
+
+
+def _demo_reading_by_outcome() -> None:
+    """Block: probabilities() and expected(by=) read a result branch by branch."""
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, ConditionalCategoricalIndex, CrossProductEnsemble, Evaluation, Index, Model, Scenario,
+        define, graph, inputs, outputs,
+    )
+
+    season = CategoricalIndex("season", {"july": 0.5, "august": 0.5})
+    weather = ConditionalCategoricalIndex(
+        "weather", [season], ["good", "rainy"],
+        lambda season: {"good": 0.7, "rainy": 0.3} if season == "july" else {"good": 0.8, "rainy": 0.2},
+    )
+
+    @define("DemoByOutcome")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            season: CategoricalIndex
+            weather: ConditionalCategoricalIndex
+
+        @outputs
+        class Outputs:
+            visitors: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            visitors = Index(
+                "visitors",
+                graph.where(inputs.season == "july", 1000.0, 1500.0)
+                * graph.where(inputs.weather == "good", 1.0, 0.6),
+            )
+            return DemoModel.Outputs(visitors=visitors)
+
+    model = DemoModel(inputs=DemoModel.Inputs(season=season, weather=weather))
+    scenario = Scenario(model)
+    result = Evaluation(scenario).evaluate(ensemble=CrossProductEnsemble(scenario))
+
+    p = result.probabilities(by=[season, weather])  # season × weather, summing to 1
+    print(p.sel(season="july", weather="rainy").values)  # 0.15
+    by_weather = result.expected(model.outputs.visitors, by=[weather])
+    print(by_weather.sel(weather="rainy").values)  # 720.0 = E[visitors | rainy]
+    assert abs(float(p.sel(season="july", weather="rainy").values) - 0.15) < 1e-12
+    assert abs(float(by_weather.sel(weather="rainy").values) - 720.0) < 1e-9
+
+
+# ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — CrossProductEnsemble: filtering CategoricalSamplingWarning
+# ---------------------------------------------------------------------------
+
+
+def _demo_categorical_sampling_warning() -> None:
+    """Block: a sampled categorical warns; the warning category can be filtered."""
+    import warnings
+
+    import numpy as np
+
+    from civic_digital_twins.dt_model import (
+        CategoricalIndex, CategoricalSamplingWarning, CrossProductEnsemble, Model, Scenario, define, inputs, outputs,
+    )
+
+    @define("DemoSampling")
+    class DemoModel(Model):
+
+        @inputs
+        class Inputs:
+            hour: CategoricalIndex
+
+        @outputs
+        class Outputs:
+            pass
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            return DemoModel.Outputs()
+
+    hour = CategoricalIndex("hour", {f"h{i:02d}": 1 / 24 for i in range(24)})
+    scenario = Scenario(DemoModel(inputs=DemoModel.Inputs(hour=hour)))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        CrossProductEnsemble(scenario, max_categorical_size=12, rng=np.random.default_rng(0))
+    assert [w.category for w in caught] == [CategoricalSamplingWarning]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)
+        ensemble = CrossProductEnsemble(scenario, max_categorical_size=12, rng=np.random.default_rng(0))
+    assert caught == []
+    assert len(ensemble) == 12
+
+
+# ---------------------------------------------------------------------------
 # Blocks 14 + 15: dd-cdt-model.md — Grid mode marginalize + End-to-End (1-D)
 # ---------------------------------------------------------------------------
 
@@ -465,11 +607,11 @@ def _demo_14_15_end_to_end() -> None:
     result = Evaluation(scenario).evaluate(ensemble=ensemble)
 
     # Weighted mean of z across all scenarios
-    print(result.expected_value(model.outputs.z))  # ≈ 10.0
+    print(result.expected(model.outputs.z).values)  # ≈ 10.0
 
     # shape (N₀, N₁, …, S) → (N₀, N₁, …)
     idx = model.outputs.z
-    marginalised = result.expected_value(idx)
+    marginalised = result.expected(idx).values
     assert 7.0 < marginalised < 13.0, f"Expected ~10, got {marginalised}"
 
 
@@ -576,10 +718,7 @@ def _demo_18_19_overtourism() -> None:
         overrides={CV_weather: ["good", "unsettled", "bad"]},
         parameter_axes=[PV_tourists, PV_excursionists],
     )
-    ensemble = CrossProductEnsemble(
-        scenario,
-        max_categorical_size=20,
-    )
+    ensemble = CrossProductEnsemble(scenario)
 
     # Block 19 — Grid Evaluation with CrossProductEnsemble
     tt = np.linspace(0, 50_000, 101)  # tourist presence axis
@@ -605,6 +744,222 @@ def _demo_18_19_overtourism() -> None:
 
 
 # ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Axes: Moving a value between axes
+# ---------------------------------------------------------------------------
+
+
+def _demo_replace_axis() -> None:
+    """Block: replace_axis round trip through a library axis."""
+    import numpy as np
+
+    from civic_digital_twins.dt_model import Evaluation, Index, Scenario, define, inputs, outputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, TimeType
+
+    local_time = DomainAxis("local_time", type=TimeType(length=4))
+    lib_time = DomainAxis("time", type=TimeType())
+
+    @define("Running")
+    class Running(Model):
+        @inputs
+        class Inputs:
+            pass
+
+        @outputs
+        class Outputs:
+            running_load: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            load = ConstIndex("load", np.array([1.0, 2.0, 3.0, 4.0]), axes=(local_time,))
+            running = load.replace_axis(local_time, lib_time).cumulative(axis=lib_time)
+            running_load = Index("running load", running.replace_axis(lib_time, local_time), axes=(local_time,))
+            return Running.Outputs(running_load=running_load)
+
+    model = Running(inputs=Running.Inputs())
+    result = Evaluation(Scenario(model)).evaluate()
+    np.testing.assert_array_equal(result.expected(model.outputs.running_load).values, [1.0, 3.0, 6.0, 10.0])
+
+
+# ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Axes: Looking up a table at each entity's category
+# ---------------------------------------------------------------------------
+
+
+def _demo_custom_axis_type() -> None:
+    """Block: a library's own set type, unified with generic declarations."""
+    import dataclasses
+
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType, refine_axis
+
+    @dataclasses.dataclass(frozen=True)
+    class NodeSet(SetType):
+        network: str | None = None
+
+    node = DomainAxis("node", type=NodeSet(labels=("a", "b", "c"), network="roads"))
+
+    # A model declaring a generic set axis accepts it, keeping the NodeSet
+    assert refine_axis(DomainAxis("node", type=SetType()), node) is node
+
+    # A NodeSet without network or labels unifies with it
+    assert refine_axis(DomainAxis("node", type=NodeSet()), node) is node
+
+
+def _demo_take() -> None:
+    """Block: take reads a table over a category axis at each tree's species."""
+    import numpy as np
+
+    from civic_digital_twins.dt_model import Evaluation, Index, Scenario, define, inputs, outputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType
+
+    SPECIES = DomainAxis("species", type=SetType(labels=("oak", "pine", "lime")))
+    TREE = DomainAxis("tree", type=SetType(length=4))
+
+    @define("Trees")
+    class Trees(Model):
+        @inputs
+        class Inputs:
+            pass
+
+        @outputs
+        class Outputs:
+            maturity: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            maturity_years = ConstIndex("maturity years", np.array([40.0, 25.0, 30.0]), axes=(SPECIES,))
+            species = ConstIndex("species", np.array(["pine", "oak", "pine", "lime"]), axes=(TREE,))
+            maturity = Index("maturity", maturity_years.take(species, axis=SPECIES), axes=(TREE,))
+            return Trees.Outputs(maturity=maturity)
+
+    model = Trees(inputs=Trees.Inputs())
+    result = Evaluation(Scenario(model)).evaluate()
+    np.testing.assert_array_equal(result.expected(model.outputs.maturity).values, [25.0, 40.0, 25.0, 30.0])
+
+
+def _demo_group_sum() -> None:
+    """Block: group_sum adds up each edge's flow into the node it ends at."""
+    import numpy as np
+
+    from civic_digital_twins.dt_model import Evaluation, Index, Scenario, define, inputs, outputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType
+
+    NODE = DomainAxis("node", type=SetType(labels=("a", "b", "c", "d")))
+    EDGE = DomainAxis("edge", type=SetType(length=3))
+    MODE = DomainAxis("mode", type=SetType(labels=("car", "bike")))
+
+    @define("Network")
+    class Network(Model):
+        @inputs
+        class Inputs:
+            pass
+
+        @outputs
+        class Outputs:
+            inflow: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            flow = ConstIndex("flow", np.array([[10.0, 1.0], [20.0, 2.0], [5.0, 3.0]]), axes=(EDGE, MODE))
+            target = ConstIndex("target", np.array(["b", "c", "b"]), axes=(EDGE,))
+            inflow = Index("inflow", flow.group_sum(target, axis=NODE), axes=(NODE, MODE))
+            return Network.Outputs(inflow=inflow)
+
+    model = Network(inputs=Network.Inputs())
+    result = Evaluation(Scenario(model)).evaluate()
+    np.testing.assert_array_equal(
+        result.expected(model.outputs.inflow, axes=("node", "mode")).values,
+        [[0.0, 0.0], [15.0, 4.0], [20.0, 2.0], [0.0, 0.0]],
+    )
+
+
+def _demo_positions() -> None:
+    """Block: positions turns label codes into positions on an axis the data labels."""
+    import numpy as np
+
+    from civic_digital_twins.dt_model import Evaluation, Index, Scenario, define, graph, inputs, outputs
+    from civic_digital_twins.dt_model.axes import DomainAxis, SetType
+
+    NODE = DomainAxis("node", type=SetType())
+    DATA_NODE = DomainAxis("node", type=SetType(labels=("a", "b", "c", "d")))
+    EDGE = DomainAxis("edge", type=SetType(length=3))
+
+    @define("Positions")
+    class Positions(Model):
+        @inputs
+        class Inputs:
+            pass
+
+        @outputs
+        class Outputs:
+            capacity: Index
+            target_position: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            capacity = ConstIndex("capacity", np.array([5.0, 8.0, 2.0, 4.0]), axes=(DATA_NODE,))
+            target = ConstIndex("target", np.array(["b", "c", "b"]), axes=(EDGE,))
+            target_position = Index("target position", graph.positions(NODE).take(target, axis=NODE), axes=(EDGE,))
+            return Positions.Outputs(capacity=capacity, target_position=target_position)
+
+    model = Positions(inputs=Positions.Inputs())
+    result = Evaluation(Scenario(model)).evaluate()
+    np.testing.assert_array_equal(result.expected(model.outputs.target_position).values, [1, 2, 1])
+
+
+# ---------------------------------------------------------------------------
+# Block: dd-cdt-model.md — Evaluation: Reading results
+# ---------------------------------------------------------------------------
+
+
+def _demo_reading_results() -> None:
+    """Block: expected() and samples() as LabeledArray, with axes=, sel/isel/transpose."""
+    import numpy as np
+    from scipy import stats
+
+    from civic_digital_twins.dt_model import (
+        DistributionEnsemble,
+        DistributionIndex,
+        Evaluation,
+        Index,
+        Scenario,
+        define,
+        inputs,
+        outputs,
+    )
+    from civic_digital_twins.dt_model.axes import TIME_AXIS, DomainAxis, SetType
+
+    zone = DomainAxis("zone", type=SetType(labels=("centre", "north", "south")))
+
+    @define("Load")
+    class LoadModel(Model):
+        @inputs
+        class Inputs:
+            scale: DistributionIndex
+
+        @outputs
+        class Outputs:
+            load: Index
+
+        def compute(self, inputs: Inputs) -> Outputs:
+            profile = ConstIndex("profile", np.arange(12.0).reshape(3, 4), axes=(zone, TIME_AXIS))
+            return LoadModel.Outputs(load=Index("load", profile * inputs.scale, axes=(zone, TIME_AXIS)))
+
+    scale = DistributionIndex("scale", stats.norm, {"loc": 1.0, "scale": 0.1})
+    model = LoadModel(inputs=LoadModel.Inputs(scale=scale))
+    scenario = Scenario(model)
+    result = Evaluation(scenario).evaluate(ensemble=DistributionEnsemble(scenario, size=5))
+
+    load = result.expected(model.outputs.load, axes=("zone", "time"))
+    print(load.sizes)  # (3, 4)
+    print(load.sel(zone="north").values)  # the north zone, over time
+    print(load.isel(time=0).values)  # every zone, at the first hour
+    print(load.transpose("time", "zone").sizes)  # (4, 3)
+
+    samples = result.samples(model.outputs.load)
+    print([ax.name for ax in samples.axes])  # ['_ensemble', 'time', 'zone']
+
+    assert load.sizes == (3, 4)
+    assert load.transpose("time", "zone").sizes == (4, 3)
+    assert [ax.name for ax in samples.axes] == ["_ensemble", "time", "zone"]
+
+
+# ---------------------------------------------------------------------------
 # Run all demos
 # ---------------------------------------------------------------------------
 
@@ -614,15 +969,24 @@ _demo_02_categorical_index_weight_free()
 _demo_03_conditional_categorical_index()
 _demo_04_conditional_distribution_index()
 _demo_02_timeseries_index()
-_demo_named_shape_manual_subclass()
-_demo_named_shape()
+_demo_shape_classes()
+_demo_inline_shapes()
+_demo_replace_axis()
+_demo_take()
+_demo_group_sum()
+_demo_positions()
+_demo_custom_axis_type()
 _demo_05_recommended_api()
 _demo_config_routing()
 _demo_06_scenario_overrides()
 _demo_08_contract_warnings()
 _demo_contract_violations_bad_good_model()
 _demo_12_distribution_ensemble()
+_demo_categorical_conditioning()
+_demo_reading_by_outcome()
+_demo_categorical_sampling_warning()
 _demo_14_15_end_to_end()
+_demo_reading_results()
 _demo_17_constraint()
 _demo_18_19_overtourism()
 

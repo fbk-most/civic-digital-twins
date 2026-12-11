@@ -27,6 +27,7 @@ from .engine.frontend.graph import HasNode
 from .engine.numpybackend.executor import Functor, NumpyBackend
 from .model import (
     AbstractIndexNotInInputsError,
+    Axes,
     AxesInferenceWarning,
     CategoricalIndex,
     ConditionalCategoricalIndex,
@@ -61,6 +62,7 @@ from .simulation import (
     AxisEnsemble,
     AxisLayout,
     BatchDrawable,
+    CategoricalSamplingWarning,
     CrossProductEnsemble,
     DistributionEnsemble,
     Ensemble,
@@ -100,6 +102,7 @@ __all__ = [
     "AxisRole",
     "BatchDrawable",
     "CategoricalIndex",
+    "CategoricalSamplingWarning",
     "ConditionalCategoricalIndex",
     "ConditionalDistributionIndex",
     "ConfigTypeMismatchError",
@@ -157,6 +160,7 @@ __all__ = [
     "ModelRunHandle",
     "ModelVariant",
     "named_shape",
+    "Axes",
     "NumpyBackend",
     "PARAMETER",
     "ParameterMeta",

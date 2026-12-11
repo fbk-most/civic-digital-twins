@@ -2,13 +2,25 @@
 
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
 import subprocess
 import textwrap
 from collections.abc import Iterable
 
+import numpy as np
 import pytest
 
-from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis
+from civic_digital_twins.dt_model.axes import (
+    DOMAIN,
+    TIME_AXIS,
+    Axis,
+    DomainAxis,
+    Reflect,
+    SequenceType,
+    SetType,
+    SpaceType,
+    TimeType,
+)
 from civic_digital_twins.dt_model.engine import compileflags
 from civic_digital_twins.dt_model.engine.frontend import graph
 
@@ -922,6 +934,32 @@ def test_axis_eq_returns_not_implemented_for_non_axis():
     assert result is NotImplemented
 
 
+_ARG_X = Axis("x", DOMAIN)
+_ARG_Y = Axis("y", DOMAIN)
+
+
+@pytest.mark.parametrize(
+    ("build", "expected"),
+    [
+        pytest.param(lambda v: graph.constant(1.0), (), id="no-axis-argument"),
+        pytest.param(lambda v: graph.project_using_sum(v, _ARG_X), (_ARG_X,), id="projection"),
+        pytest.param(lambda v: graph.cumulative(v, _ARG_Y), (_ARG_Y,), id="axis-op"),
+        pytest.param(
+            lambda v: graph.laplacian(v, (_ARG_X, _ARG_Y), (1.0, 1.0), (Reflect, Reflect)),
+            (_ARG_X, _ARG_Y),
+            id="laplacian",
+        ),
+        pytest.param(
+            lambda v: v.replace_axis(_ARG_X, Axis("z", DOMAIN)), (_ARG_X, Axis("z", DOMAIN)), id="replace-axes"
+        ),
+    ],
+)
+def test_axis_arguments(build, expected):
+    """axis_arguments lists the axes an operator is given, even those it removes from output_axes."""
+    v = graph.placeholder("v").broadcast(_ARG_X, _ARG_Y)
+    assert build(v).axis_arguments == expected
+
+
 def test_where_output_axes_propagates_time_axis():
     """where.output_axes returns the union of condition, then, and otherwise axes."""
     time_axis = Axis("time", DOMAIN)
@@ -1013,7 +1051,7 @@ def test_function_call_functor_input_axes_covers_keyword_arguments():
     time_axis = Axis("time", DOMAIN)
     ts = graph.array_constant([1.0, 2.0], axes=(TIME_AXIS,), name="ts")
     scalar = graph.constant(1.0)
-    functor = _SignedFunctor(input_axes=((time_axis,), ()))
+    functor = _SignedFunctor(input_axes=((time_axis,), ()), output_axes=(time_axis,))
     graph.function_call("blend", ts, weight=scalar, functor=functor)
     with pytest.raises(ValueError, match="input_axes"):
         graph.function_call("blend", scalar, weight=ts, functor=functor)
@@ -1024,6 +1062,85 @@ def test_function_call_functor_input_axes_arity_mismatch_raises():
     ts = graph.array_constant([1.0, 2.0], axes=(TIME_AXIS,), name="ts")
     with pytest.raises(ValueError, match="input_axes"):
         graph.function_call("reduce", ts, functor=_SignedFunctor(input_axes=((), ())))
+
+
+_ZONE = Axis("zone", DOMAIN)
+_TIME = Axis("time", DOMAIN)
+
+
+def test_function_call_input_axes_are_compared_as_sets():
+    """An argument may carry its axes in any order; the declared order is the function's."""
+    v = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="v")
+    fc = graph.function_call("f", v, functor=_SignedFunctor(input_axes=((_ZONE, _TIME),), output_axes=(_ZONE,)))
+    assert fc.signature == graph.FunctionSignature(((_ZONE, _TIME),), (_ZONE,))
+    assert fc.output_axes == (_ZONE,)
+
+
+def test_function_call_signature_without_a_functor_is_none():
+    """Neither half declared: no signature."""
+    v = graph.array_constant(np.zeros(2), axes=(_TIME,), name="v")
+    fc = graph.function_call("f", v)
+    assert fc.signature is None
+    assert fc.signature_of(None, None) is None
+
+
+def test_function_call_input_axes_alone_give_the_common_output():
+    """input_axes alone, all entries equal: the result carries those axes in that order."""
+    a = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="a")
+    b = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="b")
+    fc = graph.function_call("f", a, b, functor=_SignedFunctor(input_axes=((_ZONE, _TIME), (_ZONE, _TIME))))
+    assert fc.output_axes == (_ZONE, _TIME)
+
+
+@pytest.mark.parametrize(
+    "input_axes",
+    [
+        pytest.param(((_ZONE, _TIME), (_TIME, _ZONE)), id="different-order"),
+        pytest.param(((_ZONE, _TIME), (_ZONE,)), id="different-axes"),
+    ],
+)
+def test_function_call_input_axes_alone_must_agree(input_axes):
+    """input_axes alone, with entries that differ: output_axes must be declared."""
+    a = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="a")
+    b = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="b")
+    with pytest.raises(ValueError, match=r"declares input_axes but not output_axes"):
+        graph.function_call("f", a, b, functor=_SignedFunctor(input_axes=input_axes))
+
+
+def test_function_call_output_axes_alone_with_single_axis_arguments():
+    """output_axes alone: each argument with at most one axis is taken over the axis it carries."""
+    t = graph.array_constant(np.zeros(2), axes=(_TIME,), name="t")
+    fc = graph.function_call("f", t, graph.constant(1.0), functor=_SignedFunctor(output_axes=()))
+    assert fc.signature == graph.FunctionSignature(((_TIME,), ()), ())
+
+
+def test_function_call_output_axes_alone_with_a_multi_axis_argument_raises():
+    """output_axes alone: an argument with two axes leaves the order undecided."""
+    v = graph.array_constant(np.zeros((2, 3)), axes=(_TIME, _ZONE), name="v")
+    with pytest.raises(ValueError, match=r"argument 0 carries \(time, zone\): declare input_axes"):
+        graph.function_call("f", v, functor=_SignedFunctor(output_axes=()))
+
+
+@pytest.mark.parametrize(
+    ("declared", "match"),
+    [
+        pytest.param({"output_axes": (Axis("p", "PARAMETER"),)}, r"lists Axis\('p'.*DOMAIN axes only", id="role"),
+        pytest.param({"output_axes": (_ZONE, _ZONE)}, r"output_axes=\(zone, zone\) lists an axis more", id="dup"),
+    ],
+)
+def test_function_call_signature_axes_are_distinct_domain_axes(declared, match):
+    """A signature lists DOMAIN axes, each at most once."""
+    with pytest.raises(ValueError, match=match):
+        graph.function_call("f", functor=_SignedFunctor(input_axes=(), **declared))
+
+
+def test_function_call_signature_types_must_be_compatible():
+    """A declared axis with a type conflicting with the argument's raises."""
+    labelled = DomainAxis("zone", type=SetType(labels=("a", "b")))
+    v = graph.array_constant(np.zeros(2), axes=(labelled,), name="v")
+    declared = DomainAxis("zone", type=SequenceType())
+    with pytest.raises(ValueError, match=r"conflicting types"):
+        graph.function_call("f", v, functor=_SignedFunctor(input_axes=((declared,),), output_axes=()))
 
 
 # ---------------------------------------------------------------------------
@@ -1157,3 +1274,143 @@ def test_node_broadcast_mixed_present_and_missing_axes():
     result = node.broadcast(x_axis, y_axis)
     assert isinstance(result, graph.broadcast_to)
     assert result.axes == (y_axis,)
+
+
+def test_operator_axis_conflicting_with_the_operand_raises():
+    """A reduction, axis operator or laplacian over a same-name axis of a conflicting type is rejected."""
+    zone = DomainAxis("zone", type=SetType(labels=("n", "s")))
+    other = DomainAxis("zone", type=SetType(labels=("s", "n")))
+    node = graph.array_placeholder("load", axes=(zone,))
+    with pytest.raises(ValueError, match=r"axis 'zone' is declared with conflicting types"):
+        node.sum(other)
+    with pytest.raises(ValueError, match=r"axis 'zone' is declared with conflicting types"):
+        node.cumulative(other)
+    with pytest.raises(ValueError, match=r"axis 'zone' is declared with conflicting types"):
+        graph.laplacian(node, (other,), (1.0,), (Reflect,))
+
+
+def test_operator_axis_compatible_with_the_operand_is_accepted():
+    """An untyped or less specific operator axis names the operand's axis."""
+    year = DomainAxis("year", type=SequenceType(labels=("2025", "2026")))
+    node = graph.array_placeholder("load", axes=(year,))
+    assert node.sum(Axis("year", DOMAIN)).output_axes == ()
+    assert node.shift(DomainAxis("year", type=SequenceType(length=2))).output_axes == (year,)
+
+
+def test_binary_op_merges_same_name_axis_types_whatever_the_order():
+    """Combining an untyped and a labelled same-name axis keeps the labelled one, in either operand order."""
+    labelled = DomainAxis("zone", type=SetType(labels=("n", "s")))
+    a = graph.array_placeholder("a", axes=(labelled,))
+    b = graph.array_placeholder("b", axes=(DomainAxis("zone"),))
+    assert (a + b).output_axes[0] is labelled
+    assert (b + a).output_axes[0] is labelled
+
+
+def test_node_broadcast_refines_a_carried_axis():
+    """Broadcasting over a carried axis with a more specific type wraps the node, so it carries that type."""
+    labelled = DomainAxis("zone", type=SetType(labels=("n", "s")))
+    node = graph.array_constant([1.0, 2.0], axes=(DomainAxis("zone"),), name="values")
+    result = node.broadcast(labelled)
+    assert isinstance(result, graph.broadcast_to)
+    assert result.output_axes[0] is labelled
+    assert result.broadcast(DomainAxis("zone")) is result
+
+
+def test_node_broadcast_conflicting_carried_axis_raises():
+    """Broadcasting over a carried axis of a conflicting type raises instead of being skipped."""
+    node = graph.array_constant([1.0, 2.0], axes=(DomainAxis("t", type=TimeType(length=2)),), name="values")
+    with pytest.raises(ValueError, match=r"axis 't' is declared with conflicting types"):
+        node.broadcast(DomainAxis("t", type=TimeType(length=3)))
+
+
+def test_array_leaf_nodes_reject_repeated_axes():
+    """array_constant and array_placeholder list each of their axes once."""
+    row = DomainAxis("row")
+    with pytest.raises(ValueError, match=r"array_constant 'm': axes=\(row, row\) lists axis 'row' more than once"):
+        graph.array_constant(np.ones((2, 2)), axes=(row, row), name="m")
+    with pytest.raises(ValueError, match=r"array_constant: axes=\(row, row\) lists axis 'row' more than once"):
+        graph.array_constant(np.ones((2, 2)), axes=(row, row))
+    with pytest.raises(ValueError, match=r"array_placeholder 'm': axes=\(row, row\) lists axis 'row' more than once"):
+        graph.array_placeholder("m", axes=(row, row))
+
+
+class TestOrderedAxisOperators:
+    """shift, roll, diff and cumulative require an ordered axis."""
+
+    ZONE = DomainAxis("zone", type=SetType(length=2))
+
+    @pytest.mark.parametrize(
+        ("operation", "call"),
+        [
+            ("shift", lambda node, axis: node.shift(axis)),
+            ("roll", lambda node, axis: node.roll(axis)),
+            ("diff", lambda node, axis: node.diff(axis)),
+            ("cumulative", lambda node, axis: node.cumulative(axis)),
+        ],
+    )
+    def test_set_axis_raises(self, operation, call):
+        """A SetType axis raises, naming the operation and the axis."""
+        node = graph.array_placeholder("load", axes=(self.ZONE,))
+        with pytest.raises(
+            ValueError, match=rf"{operation} requires an ordered axis, but the operand carries it typed SetType"
+        ):
+            call(node, self.ZONE)
+
+    def test_set_type_carried_by_the_operand(self):
+        """An untyped axis argument naming a set axis the operand carries raises."""
+        node = graph.array_placeholder("load", axes=(self.ZONE,))
+        with pytest.raises(
+            ValueError, match=r"shift requires an ordered axis, but the operand carries it typed SetType"
+        ):
+            node.shift(Axis("zone", DOMAIN))
+
+    def test_set_type_given_by_the_argument(self):
+        """A set-typed argument naming an untyped axis of the operand raises, naming the argument's type."""
+        node = graph.array_placeholder("load", axes=(Axis("zone", DOMAIN),))
+        with pytest.raises(ValueError, match=r"cumulative requires an ordered axis, but it is typed SetType"):
+            node.cumulative(self.ZONE)
+
+    def test_broadcast_keeps_fields_excluded_from_equality(self):
+        """.broadcast() attaches a declaration differing only in a compare=False field."""
+
+        @dataclasses.dataclass(frozen=True)
+        class Noted(SetType):
+            note: str | None = dataclasses.field(default=None, compare=False)
+
+        node = graph.array_placeholder("p", axes=(DomainAxis("z", type=Noted()),))
+        widened = node.broadcast(DomainAxis("z", type=Noted(note="x")))
+        assert widened.output_axes[0].type.note == "x"  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize("node_class", [graph.shift, graph.roll, graph.cumulative])
+    def test_node_classes_check_too(self, node_class):
+        """Building the nodes directly goes through the same check."""
+        node = graph.array_placeholder("load", axes=(self.ZONE,))
+        with pytest.raises(ValueError, match=r"requires an ordered axis"):
+            node_class(node, self.ZONE)
+
+    def test_set_subclass_raises(self):
+        """A subclass of SetType is a set axis too."""
+
+        @dataclasses.dataclass(frozen=True)
+        class Members(SetType):
+            pass
+
+        zone = DomainAxis("zone", type=Members())
+        with pytest.raises(ValueError, match=r"roll requires an ordered axis"):
+            graph.array_placeholder("load", axes=(zone,)).roll(zone)
+
+    @pytest.mark.parametrize(
+        "axis",
+        [
+            Axis("t", DOMAIN),
+            DomainAxis("t"),
+            DomainAxis("t", type=SequenceType()),
+            DomainAxis("t", type=TimeType()),
+            DomainAxis("t", type=SpaceType()),
+        ],
+    )
+    def test_ordered_axes_accepted(self, axis):
+        """Untyped axes and the SequenceType family are ordered."""
+        node = graph.array_placeholder("load", axes=(axis,))
+        assert node.cumulative(axis).output_axes == (axis,)
+        assert node.diff(axis).output_axes == (axis,)

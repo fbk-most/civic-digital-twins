@@ -182,12 +182,27 @@ This behavior impacts code that needs to find nodes in collections like lists:
 from __future__ import annotations
 
 import functools
-from collections.abc import Sequence
-from typing import Protocol, runtime_checkable
+from collections.abc import Iterable, Mapping, Sequence
+from typing import NamedTuple, Protocol, cast, runtime_checkable
 
+import numpy as np
 from numpy.typing import ArrayLike
 
-from ...axes import Axis, BoundaryCondition, Reflect, union_axes
+from ...axes import (
+    DOMAIN,
+    Axis,
+    BoundaryCondition,
+    Reflect,
+    SetType,
+    _same_type_declaration,
+    declared_labels,
+    declared_length,
+    filter_by_role,
+    refine_axis,
+    replaced_axis,
+    union_axes,
+    validate_distinct_axes,
+)
 from .. import atomic, compileflags
 
 Scalar = bool | float | int | str
@@ -323,6 +338,18 @@ class Node[T]:
 
         Scalar (non-timeseries, non-spatial) nodes return ``()``.
         Subclasses override this to propagate or remove axes.
+        """
+        return ()
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Axes this node's operator is given as arguments (e.g. the axis of a reduction).
+
+        An axis argument names an axis of the operand, and its declaration
+        (``length=``, ``labels=``) applies to that axis like the operand's
+        own; a reduction removes the axis from ``output_axes``, so this is
+        where its declaration is found. Nodes without axis arguments return
+        ``()``.
         """
         return ()
 
@@ -501,30 +528,80 @@ class Node[T]:
         return project_using_quantile(self, axis, q)
 
     def shift(self, axis: Axis, periods: int = 1, fill_value: float = 0.0) -> Node[T]:
-        """Return a node shifting this node's values along axis, filling exposed positions."""
+        """Return a node shifting this node's values along axis, filling exposed positions.
+
+        The axis must be ordered: a ``SetType`` axis raises ``ValueError``.
+        """
         return shift(self, axis, periods, fill_value)
 
     def roll(self, axis: Axis, periods: int = 1) -> Node[T]:
-        """Return a node circularly shifting this node's values along axis."""
+        """Return a node circularly shifting this node's values along axis.
+
+        The axis must be ordered: a ``SetType`` axis raises ``ValueError``.
+        """
         return roll(self, axis, periods)
 
     def cumulative(self, axis: Axis) -> Node[T]:
-        """Return a node computing the cumulative (running) sum of this node's values along axis."""
+        """Return a node computing the cumulative (running) sum of this node's values along axis.
+
+        The axis must be ordered: a ``SetType`` axis raises ``ValueError``.
+        """
         return cumulative(self, axis)
 
     def diff(self, axis: Axis, periods: int = 1, fill_value: float = 0.0) -> Node[T]:
-        """Return a node computing the difference between this node and its shifted self."""
+        """Return a node computing the difference between this node and its shifted self.
+
+        The axis must be ordered: a ``SetType`` axis raises ``ValueError``.
+        """
+        _check_axis_arguments(self, (axis,))
+        _require_ordered_axis(self, axis, "diff")
         return self - self.shift(axis, periods, fill_value)
 
     def broadcast(self, *axes: Axis) -> Node[T]:
-        """Return a node whose output_axes additionally include *axes*, implicit size-1 there.
+        """Return a node whose output_axes additionally include *axes*, its value constant along them.
 
         A structural declaration, not a value transformation: the result
         represents the same values as this node, just considered to
         additionally range over *axes* — see broadcast_to.
+
+        An axis this node already carries is skipped, unless it adds a type
+        declaration the carried one lacks (e.g. labels), so that the result
+        carries the merged type (:func:`~...axes.refine_axis`). Conflicting
+        types raise ``ValueError``.
         """
-        new_axes = tuple(axis for axis in axes if axis not in self.output_axes)
+        carried = {ax: ax for ax in self.output_axes}
+        new_axes = tuple(axis for axis in axes if axis not in carried or _refines(carried[axis], axis))
         return broadcast_to(self, new_axes) if new_axes else self
+
+    def replace_axis(self, old: Axis, new: Axis) -> Node[T]:
+        """Return a node with this node's value, carried by axis *new* in place of axis *old*.
+
+        See :class:`replace_axes`.
+        """
+        return replace_axes(self, {old: new})
+
+    def replace_axes(self, mapping: Mapping[Axis, Axis]) -> Node[T]:
+        """Return a node with this node's value, each axis in *mapping* replaced by the axis it maps to.
+
+        See :class:`replace_axes`.
+        """
+        return replace_axes(self, mapping)
+
+    def take(self, codes: Node | HasNode | Scalar, axis: Axis) -> Node[T]:
+        """Return a node looking up this node's value along *axis* at the positions *codes* name.
+
+        See :class:`take`.
+        """
+        return take(self, codes, axis)
+
+    def group_sum(
+        self, codes: Node | HasNode | Scalar, axis: Axis, *, over: Axis | Sequence[Axis] | None = None
+    ) -> Node[T]:
+        """Return a node adding up this node's value into the members of *axis* that *codes* name.
+
+        See :class:`group_sum`.
+        """
+        return group_sum(self, codes, axis, over=over)
 
 
 @runtime_checkable
@@ -593,12 +670,18 @@ class array_constant[T](Node[T]):
 
     Args:
         values: Array-like data carrying the declared *axes*, in order.
-        axes: The domain axes carried by ``values``, in declaration order.
+        axes: The domain axes carried by ``values``, in declaration order,
+            each listed once.
         name: Optional name for the node.
+
+    Raises
+    ------
+        ValueError: If *axes* lists an axis more than once.
     """
 
     def __init__(self, values: ArrayLike, axes: tuple[Axis, ...] = (), name: str = "") -> None:
         super().__init__(name)
+        validate_distinct_axes(f"array_constant {name!r}" if name else "array_constant", axes)
         self.values: ArrayLike = values
         self._axes = axes
 
@@ -618,11 +701,16 @@ class array_placeholder[T](Node[T]):
     Args:
         name: The name of the placeholder.
         axes: The domain axes carried by the value provided at evaluation
-            time, in declaration order.
+            time, in declaration order, each listed once.
+
+    Raises
+    ------
+        ValueError: If *axes* lists an axis more than once.
     """
 
     def __init__(self, name: str, axes: tuple[Axis, ...] = ()) -> None:
         super().__init__(name)
+        validate_distinct_axes(f"array_placeholder {name!r}", axes)
         self._axes = axes
 
     @functools.cached_property
@@ -639,11 +727,11 @@ class BinaryOp[T](Node[T]):
     """Base class for binary operations.
 
     Args:
-        left: First input node
-        right: Second input node
+        left: First input node; an index or a scalar becomes a node
+        right: Second input node; an index or a scalar becomes a node
     """
 
-    def __init__(self, left: Node[T] | HasNode[T], right: Node[T] | HasNode[T], name="") -> None:
+    def __init__(self, left: Node[T] | HasNode[T] | Scalar, right: Node[T] | HasNode[T] | Scalar, name="") -> None:
         super().__init__(name)
         self.left = ensure_node(left)
         self.right = ensure_node(right)
@@ -658,10 +746,10 @@ class UnaryOp[T](Node[T]):
     """Base class for unary operations.
 
     Args:
-        node: Input node
+        node: Input node; an index or a scalar becomes a node
     """
 
-    def __init__(self, node: Node[T] | HasNode[T], name="") -> None:
+    def __init__(self, node: Node[T] | HasNode[T] | Scalar, name="") -> None:
         super().__init__(name)
         self.node = ensure_node(node)
 
@@ -911,12 +999,16 @@ class where[C, T](Node[T]):
 
     Args:
         condition: Boolean tensor
-        then: Values to use where condition is True
-        otherwise: Values to use where condition is False
+        then: Values to use where condition is True (a node, an index or a scalar)
+        otherwise: Values to use where condition is False (a node, an index or a scalar)
     """
 
     def __init__(
-        self, condition: Node[C] | HasNode[C], then: Node[T] | HasNode[T], otherwise: Node[T] | HasNode[T], name=""
+        self,
+        condition: Node[C] | HasNode[C],
+        then: Node[T] | HasNode[T] | Scalar,
+        otherwise: Node[T] | HasNode[T] | Scalar,
+        name="",
     ) -> None:
         super().__init__(name)
         self.condition = ensure_node(condition)
@@ -1150,6 +1242,39 @@ def _piecewise_to_node[T](
     return multi_clause_where(node_clauses, default_node)  # type: ignore[arg-type]
 
 
+def _refines(carried: Axis, axis: Axis) -> bool:
+    """Whether *axis* adds a type declaration to the same-name *carried* axis (raises on conflict)."""
+    return not _same_type_declaration(getattr(refine_axis(carried, axis), "type", None), getattr(carried, "type", None))
+
+
+def _require_ordered_axis(node: Node, axis: Axis, operation: str) -> None:
+    """Raise if *axis*, merged with the same-name axis *node* carries, is a set (unordered) axis.
+
+    ``shift``, ``roll``, ``diff`` and ``cumulative`` follow the order of the
+    positions along the axis, which a ``SetType`` axis does not define. An
+    untyped axis is ordered.
+    """
+    carried = tuple(ax for ax in node.output_axes if ax == axis)
+    merged_type = getattr(union_axes(carried, (axis,))[0], "type", None)
+    if isinstance(merged_type, SetType):
+        operand_type = getattr(carried[0], "type", None) if carried else None
+        where = "the operand carries it typed" if isinstance(operand_type, SetType) else "it is typed"
+        raise ValueError(
+            f"{operation} requires an ordered axis, but {where} {merged_type!r}, a set whose members have no "
+            f"order (axis {axis.name!r}). Declare the axis with SequenceType, TimeType or SpaceType, or leave it "
+            f"untyped."
+        )
+
+
+def _check_axis_arguments(node: Node, axes: tuple[Axis, ...]) -> None:
+    """Raise if an operator's *axes* conflict in type with same-name axes *node* carries.
+
+    The operator and its operand name one axis; :func:`~...axes.union_axes`
+    merges the two declarations and raises when they conflict.
+    """
+    union_axes(node.output_axes, axes)
+
+
 class ProjectionOp[T](Node[T]):
     """Base class for semantic-axis reduction operations.
 
@@ -1165,8 +1290,14 @@ class ProjectionOp[T](Node[T]):
 
     def __init__(self, node: Node[T], axis: Axis, name: str = "") -> None:
         super().__init__(name)
+        _check_axis_arguments(node, (axis,))
         self.node = node
         self.axis = axis
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis being reduced."""
+        return (self.axis,)
 
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:
@@ -1395,10 +1526,21 @@ class AxisOp[T](Node[T]):
         name: Optional node name for debugging.
     """
 
+    _requires_order: str | None = None
+    """Name of the operation, for operations that follow the order of the positions along the axis."""
+
     def __init__(self, node: Node[T], axis: Axis, name: str = "") -> None:
         super().__init__(name)
+        _check_axis_arguments(node, (axis,))
+        if self._requires_order is not None:
+            _require_ordered_axis(node, axis, self._requires_order)
         self.node = node
         self.axis = axis
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis operated along."""
+        return (self.axis,)
 
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:
@@ -1419,7 +1561,13 @@ class shift[T](AxisOp[T]):
         axis: Semantic axis along which to shift.
         periods: Number of positions to shift by (may be negative).
         fill_value: Value used for positions exposed at the boundary.
+
+    Raises
+    ------
+        ValueError: If the axis is typed ``SetType``, whose members have no order.
     """
+
+    _requires_order = "shift"
 
     def __init__(self, node: Node[T], axis: Axis, periods: int = 1, fill_value: float = 0.0, name: str = "") -> None:
         super().__init__(node, axis, name)
@@ -1446,7 +1594,13 @@ class roll[T](AxisOp[T]):
         node: Input tensor.
         axis: Semantic axis along which to roll.
         periods: Number of positions to roll by (may be negative).
+
+    Raises
+    ------
+        ValueError: If the axis is typed ``SetType``, whose members have no order.
     """
+
+    _requires_order = "roll"
 
     def __init__(self, node: Node[T], axis: Axis, periods: int = 1, name: str = "") -> None:
         super().__init__(node, axis, name)
@@ -1466,7 +1620,13 @@ class cumulative[T](AxisOp[T]):
     Args:
         node: Input tensor.
         axis: Semantic axis along which to accumulate.
+
+    Raises
+    ------
+        ValueError: If the axis is typed ``SetType``, whose members have no order.
     """
+
+    _requires_order = "cumulative"
 
     def __repr__(self) -> str:
         """Return a round-trippable SSA representation of the node."""
@@ -1535,10 +1695,16 @@ class laplacian[T](Node[T]):
         name: str = "",
     ) -> None:
         super().__init__(name)
+        _check_axis_arguments(node, axes)
         self.node = node
         self.axes = axes
         self.spacings = spacings
         self.boundaries = boundaries
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axes the Laplacian is taken over."""
+        return self.axes
 
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:
@@ -1556,12 +1722,14 @@ class laplacian[T](Node[T]):
 class broadcast_to[T](Node[T]):
     """Declares that a node's output additionally spans some axes it doesn't itself carry.
 
-    Widens ``output_axes`` to include *axes*, with implicit size-1 extent
+    Widens ``output_axes`` to include *axes*, the value being constant
     along whichever of them *node* doesn't already carry — the same
     broadcast semantics a ``BinaryOp`` already implies when one operand
     carries an axis the other doesn't. This is a structural declaration,
     not a value transformation: the node represents the same values as
-    *node*, just considered to additionally range over *axes*.
+    *node*, just considered to additionally range over *axes*, each over
+    its full length (the length the evaluation resolves for it), so an
+    operator along one of them sees every position.
 
     What this buys, regardless of backend: it changes which axes this node
     is considered to carry for downstream purposes — ``axes=`` verification
@@ -1590,7 +1758,417 @@ class broadcast_to[T](Node[T]):
         return f"n{self.id} = graph.broadcast_to(node=n{self.node.id}, axes={self.axes!r}, name='{self.name}')"
 
 
+class replace_axes[T](Node[T]):
+    """Carries a node's value by other axes: each source axis is replaced by its target axis.
+
+    The value is unchanged; only the axes it is carried by change. Data along
+    a source axis becomes data along its target, which takes the source's
+    place in ``output_axes``. For example, a value over a model's
+    ``local_time`` can be passed to a library operator over the library's
+    ``time``, and its result brought back by the reverse replacement.
+
+    All pairs apply at once, so ``{a: b, b: a}`` swaps two axes. Each pair
+    must be two DOMAIN axes with compatible types; the axis on the result is
+    the target refined with what the source declares
+    (:func:`~...axes.replaced_axis`). A source and its target have the same
+    length in an evaluation.
+
+    Args:
+        node: Input tensor.
+        mapping: Source axis to target axis, as a mapping or as pairs.
+        name: Optional node name for debugging.
+
+    Raises
+    ------
+    ValueError
+        If *mapping* is empty, maps an axis to itself, or repeats a target;
+        if *node* does not carry a source, or already carries a target that
+        is not also a source; if a source conflicts in type with the axis of
+        that name *node* carries; or if a pair is not two compatible DOMAIN axes.
+    """
+
+    def __init__(
+        self, node: Node[T], mapping: Mapping[Axis, Axis] | Iterable[tuple[Axis, Axis]], name: str = ""
+    ) -> None:
+        super().__init__(name)
+        pairs: tuple[tuple[Axis, Axis], ...] = (
+            tuple(cast(Mapping[Axis, Axis], mapping).items())
+            if isinstance(mapping, Mapping)
+            else tuple(cast(Iterable[tuple[Axis, Axis]], mapping))
+        )
+        if not pairs:
+            raise ValueError("replace_axes: no axes to replace.")
+        sources = [src for src, _ in pairs]
+        targets = [tgt for _, tgt in pairs]
+        for label, axes in (("source", sources), ("target", targets)):
+            repeated = sorted({ax.name for ax in axes if axes.count(ax) > 1})
+            if repeated:
+                raise ValueError(f"replace_axes: {label} axes {repeated} appear more than once.")
+        carried = node.output_axes
+        for src, tgt in pairs:
+            if src == tgt:
+                raise ValueError(f"replace_axes: axis {src.name!r} is replaced by itself.")
+            if src not in carried:
+                raise ValueError(
+                    f"replace_axes: the value does not carry axis {src.name!r} (it carries "
+                    f"{[ax.name for ax in carried]}); to make it constant along {tgt.name!r}, use broadcast."
+                )
+            if tgt in carried and tgt not in sources:
+                raise ValueError(
+                    f"replace_axes: the value already carries axis {tgt.name!r}, so {src.name!r} cannot be "
+                    f"replaced by it."
+                )
+        # A source argument and the carried source name one axis: their merged
+        # declaration (which raises on a conflict) decides what the target gains.
+        merged = union_axes(carried, tuple(sources))
+        by_source = {src: replaced_axis(merged[merged.index(src)], tgt) for src, tgt in pairs}
+        self.node = node
+        self.mapping = pairs
+        self._output_axes = tuple(by_source.get(ax, ax) for ax in carried)
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the source and target axes of every pair."""
+        return tuple(ax for pair in self.mapping for ax in pair)
+
+    @functools.cached_property
+    def output_axes(self) -> tuple[Axis, ...]:
+        """Return the operand's axes, each source replaced by its target."""
+        return self._output_axes
+
+    def __repr__(self) -> str:
+        """Return a round-trippable SSA representation of the node."""
+        mapping = "{" + ", ".join(f"{src!r}: {tgt!r}" for src, tgt in self.mapping) + "}"
+        return f"n{self.id} = graph.replace_axes(node=n{self.node.id}, mapping={mapping}, name='{self.name}')"
+
+
+def take_positions(
+    codes: ArrayLike, name: str, labels: Sequence[str] | None, length: int | None, *, operation: str = "take"
+) -> np.ndarray:
+    """Return the positions along axis *name* that *codes* name, as an integer array of the same shape.
+
+    On an axis that declares *labels* (e.g. ``SetType(labels=...)``), the codes
+    are labels; on any other axis (*labels* ``None``), integer positions
+    from 0. *length* is the axis's length, when known, to check positions
+    against. *operation* names the operator in error messages.
+
+    Raises
+    ------
+    ValueError
+        If the codes are not labels on a labelled axis, or not integers on
+        another; if a label is not one of the axis's; or if a position is
+        negative or not below *length*.
+    """
+    arr = np.asarray(codes)
+    if labels is not None:
+        if arr.size and not all(isinstance(code, str) for code in arr.flat):
+            raise ValueError(
+                f"{operation}: axis {name!r} declares labels {list(labels)}, so its codes are labels; "
+                f"got {arr.dtype} codes."
+            )
+        unknown = sorted({str(code) for code in arr.flat} - set(labels))
+        if unknown:
+            raise ValueError(f"{operation}: codes {unknown} are not labels of axis {name!r} (labels: {list(labels)}).")
+        index = {label: i for i, label in enumerate(labels)}
+        return np.vectorize(index.__getitem__, otypes=[np.intp])(arr) if arr.size else arr.astype(np.intp)
+    if arr.size and arr.dtype.kind not in "iu":
+        raise ValueError(
+            f"{operation}: axis {name!r} declares no labels, so its codes are integer positions; got {arr.dtype} codes."
+        )
+    outside = sorted({int(code) for code in arr.flat if code < 0 or (length is not None and code >= length)})
+    if outside:
+        bound = "0 or more" if length is None else "it has no members" if length == 0 else f"0 to {length - 1}"
+        raise ValueError(f"{operation}: positions {outside} are outside axis {name!r} ({bound}).")
+    return arr.astype(np.intp)
+
+
+def check_constant_codes(codes: ArrayLike, axis: Axis, *, operation: str) -> None:
+    """Check constant *codes* against *axis* when an operator is built, as far as the evaluation cannot change.
+
+    The evaluation merges every declaration of *axis*, so it may add labels
+    or a length the declaration passed here lacks. With labels declared, the
+    codes are checked in full (:func:`take_positions`). Without, codes that
+    are all strings are left to the evaluation, which may declare them as
+    labels; other codes must be integer positions within the declared
+    length, if any.
+
+    Raises
+    ------
+    ValueError
+        As :func:`take_positions`.
+    """
+    labels = declared_labels(axis)
+    arr = np.asarray(codes)
+    if (
+        labels is None
+        and arr.size
+        and (arr.dtype.kind == "U" or (arr.dtype.kind == "O" and all(isinstance(code, str) for code in arr.flat)))
+    ):
+        return
+    take_positions(arr, axis.name, labels, declared_length(axis), operation=operation)
+
+
+class take[T](Node[T]):
+    """Looks up a node's value along an axis at the positions a second node names: a gather.
+
+    The value of each entity is read from a table over a category axis at
+    the entity's category. With *node* a table over ``SPECIES`` and *codes*
+    the species of each tree, over ``TREE``, the result is over ``TREE``:
+    each tree's value is the table's at its species. As ``numpy.take``, the
+    result carries *node*'s axes with *axis* replaced by the axes of
+    *codes*: a table over ``(SPECIES, TIME)`` gives a result over
+    ``(TREE, TIME)``. Other dimensions broadcast as usual.
+
+    On an axis that declares labels (e.g. ``SetType(labels=...)``), the codes are
+    labels; on any other axis, integer positions from 0. The labels are
+    those of the evaluation, which merges every declaration of the axis, so
+    the table may carry the axis generic. Constant codes are checked when
+    the node is created as far as the evaluation cannot change
+    (:func:`check_constant_codes`), and in full when it is evaluated.
+
+    Args:
+        node: The table: a value carrying *axis*.
+        codes: The positions along *axis* to read, as labels or integers;
+            a value not carrying *axis*.
+        axis: The DOMAIN axis to look up along.
+        name: Optional node name for debugging.
+
+    Raises
+    ------
+    ValueError
+        If *axis* is not a DOMAIN axis, conflicts in type with the axis of
+        that name *node* carries, or is not carried by *node*; if *codes*
+        carries *axis*; if the axes of *codes* conflict in type with those of
+        *node*; or if constant codes are invalid (:func:`check_constant_codes`).
+    """
+
+    def __init__(self, node: Node[T] | HasNode[T], codes: Node | HasNode | Scalar, axis: Axis, name: str = "") -> None:
+        super().__init__(name)
+        node = ensure_node(node)
+        codes = ensure_node(codes)
+        if axis.role != DOMAIN:
+            raise ValueError(f"take: only DOMAIN axes can be looked up along; {axis!r} is a {axis.role} axis.")
+        carried = node.output_axes
+        if axis not in carried:
+            raise ValueError(
+                f"take: the table does not carry axis {axis.name!r} (it carries {[ax.name for ax in carried]})."
+            )
+        if axis in codes.output_axes:
+            raise ValueError(f"take: the codes carry axis {axis.name!r}, which they are positions along.")
+        merged = union_axes(carried, (axis,))
+        position = merged.index(axis)
+        self.node = node
+        self.codes = codes
+        self.axis = merged[position]
+        self._output_axes = union_axes(merged[:position], codes.output_axes, merged[position + 1 :])
+        if isinstance(codes, constant):
+            check_constant_codes(codes.value, self.axis, operation="take")
+        elif isinstance(codes, array_constant):
+            check_constant_codes(codes.values, self.axis, operation="take")
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis looked up along."""
+        return (self.axis,)
+
+    @functools.cached_property
+    def output_axes(self) -> tuple[Axis, ...]:
+        """Return the table's axes, the looked-up axis replaced by the axes of the codes."""
+        return self._output_axes
+
+    def __repr__(self) -> str:
+        """Return a round-trippable SSA representation of the node."""
+        return (
+            f"n{self.id} = graph.take(node=n{self.node.id}, codes=n{self.codes.id}, axis={self.axis!r}, "
+            f"name='{self.name}')"
+        )
+
+
+class group_sum[T](Node[T]):
+    """Adds up a node's value into the members of an axis that a second node names: a segment sum.
+
+    The mirror of :class:`take`: each entity's value is added into the
+    member its code names. With *node* the flow on each edge, over
+    ``(EDGE, MODE)``, and *codes* the node each edge ends at, over ``EDGE``,
+    the result is the inflow of each node, over ``(NODE, MODE)``. A member
+    that no code names gets 0.
+
+    The groups are the members of *axis*, declared in advance, not
+    discovered from the data: this is not a group-by. Array libraries call
+    the operation ``segment_sum`` or ``scatter_add``.
+
+    *over* lists the axes of *codes* to add up along: the entities. It may
+    be omitted when *codes* carries a single DOMAIN axis. The result carries
+    the axes of *node* and *codes*, with the axes in *over* replaced by
+    *axis*; other dimensions broadcast as usual, and a value that does not
+    carry an axis in *over* is added once per position along it.
+
+    The length and the labels of *axis* are those of the evaluation, which
+    merges every declaration of the axis: *axis* may be passed generic
+    (``DomainAxis("node", type=SetType())``) while a value of the model
+    declares its labels. On an axis that declares labels, the codes are
+    labels; on any other axis, integer positions from 0. Constant codes are
+    checked when the node is created as far as the evaluation cannot change
+    (:func:`check_constant_codes`), and in full when it is evaluated.
+
+    Args:
+        node: The values to add up; a value not carrying *axis*. A scalar
+            is added once per entity.
+        codes: The member of *axis* each value is added into, as labels or
+            integers; a value carrying the axes in *over* and not *axis*.
+        axis: The DOMAIN axis whose members receive the sums. Its length
+            comes from the evaluation; evaluating raises ``ValueError`` if
+            neither this declaration nor any value of the evaluation gives
+            one.
+        over: The DOMAIN axes of *codes* to add up along.
+        name: Optional node name for debugging.
+
+    Raises
+    ------
+    ValueError
+        If *axis* is not a DOMAIN axis, or is carried by *node* or *codes*;
+        if *over* is omitted and *codes* does not carry exactly one DOMAIN
+        axis; if an axis in *over* is not a DOMAIN axis carried by *codes*,
+        or is listed twice; if the axes of *node*, *codes* and *over*
+        conflict in type; or if constant codes are invalid
+        (:func:`check_constant_codes`).
+    """
+
+    def __init__(
+        self,
+        node: Node[T] | HasNode[T] | Scalar,
+        codes: Node | HasNode | Scalar,
+        axis: Axis,
+        over: Axis | Sequence[Axis] | None = None,
+        name: str = "",
+    ) -> None:
+        super().__init__(name)
+        node = ensure_node(node)
+        codes = ensure_node(codes)
+        if axis.role != DOMAIN:
+            raise ValueError(f"group_sum: only DOMAIN axes can receive the sums; {axis!r} is a {axis.role} axis.")
+        if axis in node.output_axes:
+            raise ValueError(f"group_sum: the values carry axis {axis.name!r}, which they are added up into.")
+        if axis in codes.output_axes:
+            raise ValueError(f"group_sum: the codes carry axis {axis.name!r}, which they name members of.")
+        coded = filter_by_role(codes.output_axes, DOMAIN)
+        if over is None:
+            if not coded:
+                raise ValueError(
+                    "group_sum: the codes carry no DOMAIN axis to add up along; "
+                    "they must vary along the entities whose values they group."
+                )
+            if len(coded) != 1:
+                raise ValueError(
+                    f"group_sum: the codes carry DOMAIN axes {_axis_names(coded)}; "
+                    f"name the axes to add up along with over=."
+                )
+            over = coded
+        elif isinstance(over, Axis):
+            over = (over,)
+        over = tuple(over)
+        if not all(isinstance(ax, Axis) for ax in over):
+            raise TypeError(f"group_sum: over= takes an axis or a sequence of axes; got {over!r}.")
+        if not over:
+            raise ValueError("group_sum: over= lists no axis to add up along.")
+        if len(set(over)) != len(over):
+            raise ValueError(f"group_sum: over={_axis_names(over)} lists an axis more than once.")
+        for ax in over:
+            if ax.role != DOMAIN:
+                raise ValueError(f"group_sum: only DOMAIN axes can be added up along; {ax!r} is a {ax.role} axis.")
+            if ax not in codes.output_axes:
+                raise ValueError(
+                    f"group_sum: the codes do not carry axis {ax.name!r} (they carry {_axis_names(coded)})."
+                )
+        merged = union_axes(node.output_axes, codes.output_axes, over)
+        position = min(merged.index(ax) for ax in over)
+        self.node = node
+        self.codes = codes
+        self.axis = axis
+        self.over = tuple(merged[merged.index(ax)] for ax in over)
+        kept = [ax for ax in merged if ax not in over]
+        kept.insert(sum(1 for ax in merged[:position] if ax not in over), axis)
+        self._output_axes = tuple(kept)
+        if isinstance(codes, array_constant):
+            check_constant_codes(codes.values, axis, operation="group_sum")
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis receiving the sums and the axes added up along."""
+        return (self.axis, *self.over)
+
+    @functools.cached_property
+    def output_axes(self) -> tuple[Axis, ...]:
+        """Return the axes of the values and codes, the axes added up along replaced by the receiving axis."""
+        return self._output_axes
+
+    def __repr__(self) -> str:
+        """Return a round-trippable SSA representation of the node."""
+        return (
+            f"n{self.id} = graph.group_sum(node=n{self.node.id}, codes=n{self.codes.id}, axis={self.axis!r}, "
+            f"over={self.over!r}, name='{self.name}')"
+        )
+
+
+class positions[T](Node[T]):
+    """The positions along an axis, 0 to n-1, as a value over the axis.
+
+    A node with no operand: its value at each member of *axis* is the
+    member's position, an integer. It turns label codes into positions
+    (``graph.positions(NODE).take(codes, axis=NODE)``) for a function that
+    addresses the members of an axis by position.
+
+    The length of *axis* is that of the evaluation, which merges every
+    declaration of the axis, so *axis* may be passed generic. The value does
+    not vary across parameters or ensemble members.
+
+    Args:
+        axis: The DOMAIN axis.
+        name: Optional node name for debugging.
+
+    Raises
+    ------
+    ValueError
+        If *axis* is not a DOMAIN axis. Evaluating raises ``ValueError`` if
+        neither *axis* nor any value of the evaluation declares its length.
+    """
+
+    def __init__(self, axis: Axis, name: str = "") -> None:
+        super().__init__(name)
+        if axis.role != DOMAIN:
+            raise ValueError(f"positions: only DOMAIN axes have positions; {axis!r} is a {axis.role} axis.")
+        self.axis = axis
+
+    @property
+    def axis_arguments(self) -> tuple[Axis, ...]:
+        """Return the axis whose positions this node gives."""
+        return (self.axis,)
+
+    @functools.cached_property
+    def output_axes(self) -> tuple[Axis, ...]:
+        """Return the axis."""
+        return (self.axis,)
+
+    def __repr__(self) -> str:
+        """Return a round-trippable SSA representation of the node."""
+        return f"n{self.id} = graph.positions(axis={self.axis!r}, name='{self.name}')"
+
+
 # User-defined functions
+
+
+def _axis_names(axes: Sequence[Axis]) -> str:
+    """Format *axes* by name, e.g. ``(zone, time)``, for error messages."""
+    return "(" + ", ".join(ax.name for ax in axes) + ("," if len(axes) == 1 else "") + ")"
+
+
+def _check_signature_axes(name: str, what: str, axes: tuple[Axis, ...]) -> None:
+    """Check that a declared signature entry lists DOMAIN axes, each at most once."""
+    not_domain = [ax for ax in axes if ax.role != DOMAIN]
+    if not_domain:
+        raise ValueError(f"function_call {name!r}: {what} lists {not_domain[0]!r}; a signature lists DOMAIN axes only")
+    if len(set(axes)) != len(axes):
+        raise ValueError(f"function_call {name!r}: {what}={_axis_names(axes)} lists an axis more than once")
 
 
 @runtime_checkable
@@ -1608,6 +2186,17 @@ class HasAxisSignature(Protocol):
     input_axes: tuple[tuple[Axis, ...], ...] | None
 
 
+class FunctionSignature(NamedTuple):
+    """The DOMAIN axes of a user-defined function's arguments and result, in the function's order.
+
+    ``inputs`` holds one tuple per argument (positional arguments first, then
+    keyword arguments in call order); ``output`` is the result's axes.
+    """
+
+    inputs: tuple[tuple[Axis, ...], ...]
+    output: tuple[Axis, ...]
+
+
 class function_call[T](Node[T]):
     """
     Represent calling a user-defined function.
@@ -1617,13 +2206,18 @@ class function_call[T](Node[T]):
     When evaluating the DAG, the programmer is responsible for
     providing the corresponding function binding.
 
-    By default ``output_axes`` is the conservative union of all input axes,
-    which can over-estimate — a function that reduces its input still reports
-    the reduced axis. Passing the bound ``functor=`` (the same object later
-    supplied at evaluation time) makes the inference exact: a declared
-    ``output_axes`` replaces the union, and a declared ``input_axes`` is
-    checked against the actual arguments right here, so a shape mismatch is a
-    graph-build error rather than a latent bug surfacing at evaluation.
+    A function may declare an axis signature (``input_axes``, one tuple per
+    argument, and ``output_axes``): which DOMAIN axes each argument carries
+    and the result carries, in the order the function addresses them.
+    Passing the bound ``functor=`` (the same object later supplied at
+    evaluation time) checks the signature against the actual arguments
+    right here, and makes the declared ``output_axes`` this node's axes. See
+    :meth:`signature_of` for the checks and for how a partial declaration
+    is completed.
+
+    Without a signature, ``output_axes`` is the conservative union of all
+    input axes, which can over-estimate — a function that reduces its input
+    still reports the reduced axis.
     """
 
     def __init__(
@@ -1636,37 +2230,91 @@ class function_call[T](Node[T]):
         super().__init__(name)
         self.args = tuple(ensure_node(a) for a in args)
         self.kwargs = {k: ensure_node(v) for k, v in kwargs.items()}
-        self._declared_output_axes = functor.output_axes if functor is not None else None
-        declared_input_axes = functor.input_axes if functor is not None else None
-        if declared_input_axes is not None:
-            self._check_input_axes(name, declared_input_axes)
+        self.signature: FunctionSignature | None = (
+            self.signature_of(functor.input_axes, functor.output_axes) if functor is not None else None
+        )
 
-    def _check_input_axes(self, name: str, declared: tuple[tuple[Axis, ...], ...]) -> None:
-        """Verify each argument's axes against the functor's declared ``input_axes``."""
-        actual = (*self.args, *self.kwargs.values())
-        if len(declared) != len(actual):
-            raise ValueError(
-                f"function_call {name!r}: the functor declares input_axes for "
-                f"{len(declared)} argument(s) but {len(actual)} were provided"
-            )
-        for position, (arg, expected) in enumerate(zip(actual, declared, strict=True)):
-            if arg.output_axes != expected:
+    @property
+    def arguments(self) -> tuple[Node, ...]:
+        """Return the arguments in signature order: positional ones, then keyword ones."""
+        return (*self.args, *self.kwargs.values())
+
+    def signature_of(
+        self,
+        input_axes: tuple[tuple[Axis, ...], ...] | None,
+        output_axes: tuple[Axis, ...] | None,
+    ) -> FunctionSignature | None:
+        """Return the complete signature a functor declaring *input_axes* and *output_axes* has for this call.
+
+        Returns ``None`` when neither is declared. Each declared axis must be
+        a DOMAIN axis, listed at most once per tuple. Each argument must carry
+        exactly the axes its ``input_axes`` entry lists, in any order (the
+        order is the function's); same-name axes must have compatible types.
+
+        A partial declaration is completed only where there is one way to do it:
+
+        * ``input_axes`` alone: every entry must list the same axes in the
+          same order, and the result carries them in that order.
+        * ``output_axes`` alone: no argument may carry more than one axis,
+          and each argument is taken over the axes it carries.
+
+        Raises
+        ------
+        ValueError
+            If the declaration does not match the arguments, or a partial
+            declaration cannot be completed.
+        """
+        if input_axes is None and output_axes is None:
+            return None
+        actual = self.arguments
+        if input_axes is None:
+            multi = [i for i, arg in enumerate(actual) if len(arg.output_axes) > 1]
+            if multi:
                 raise ValueError(
-                    f"function_call {name!r}: argument {position} carries output_axes="
-                    f"{arg.output_axes!r}, but the functor declares input_axes[{position}]={expected!r}"
+                    f"function_call {self.name!r}: the functor declares output_axes but not input_axes, "
+                    f"and argument {multi[0]} carries {_axis_names(actual[multi[0]].output_axes)}: "
+                    f"declare input_axes to state the order the function expects."
                 )
+            input_axes = tuple(arg.output_axes for arg in actual)
+        if output_axes is None:
+            if not input_axes or any(entry != input_axes[0] for entry in input_axes):
+                raise ValueError(
+                    f"function_call {self.name!r}: the functor declares input_axes but not output_axes, "
+                    f"and the arguments are not all declared over the same axes in the same order: "
+                    f"declare output_axes."
+                )
+            output_axes = input_axes[0]
+        for what, axes in (
+            *((f"input_axes[{i}]", entry) for i, entry in enumerate(input_axes)),
+            ("output_axes", output_axes),
+        ):
+            _check_signature_axes(self.name, what, axes)
+        if len(input_axes) != len(actual):
+            raise ValueError(
+                f"function_call {self.name!r}: the functor declares input_axes for "
+                f"{len(input_axes)} argument(s) but {len(actual)} were provided"
+            )
+        for position, (arg, expected) in enumerate(zip(actual, input_axes, strict=True)):
+            if set(arg.output_axes) != set(expected):
+                raise ValueError(
+                    f"function_call {self.name!r}: argument {position} carries "
+                    f"{_axis_names(arg.output_axes)}, but the functor declares "
+                    f"input_axes[{position}]={_axis_names(expected)}"
+                )
+            union_axes(arg.output_axes, expected)
+        return FunctionSignature(tuple(input_axes), tuple(output_axes))
 
     @functools.cached_property
     def output_axes(self) -> tuple[Axis, ...]:
-        """Return the functor's declared output axes, else the conservative union of input axes."""
-        if self._declared_output_axes is not None:
-            return self._declared_output_axes
-        return union_axes(*(a.output_axes for a in self.args), *(v.output_axes for v in self.kwargs.values()))
+        """Return the signature's output axes, else the conservative union of input axes."""
+        if self.signature is not None:
+            return self.signature.output
+        return union_axes(*(a.output_axes for a in self.arguments))
 
     @property
     def has_declared_output_axes(self) -> bool:
-        """Whether a functor declaring explicit ``output_axes`` was supplied at construction."""
-        return self._declared_output_axes is not None
+        """Whether a functor declaring an axis signature was supplied at construction."""
+        return self.signature is not None
 
     def __repr__(self) -> str:
         """Return a round-trippable SSA representation of the node."""

@@ -29,10 +29,12 @@ not equality comparison (`==`).
 
 # SPDX-License-Identifier: Apache-2.0
 
+from collections.abc import Container
+
 from . import graph
 
 
-def forest(*roots: graph.Node, boundary: set[graph.Node] | None = None) -> list[graph.Node]:
+def forest(*roots: graph.Node, boundary: Container[graph.Node] | None = None) -> list[graph.Node]:
     """
     Linearize a computation forest (multiple output nodes) into a sequence.
 
@@ -49,7 +51,8 @@ def forest(*roots: graph.Node, boundary: set[graph.Node] | None = None) -> list[
         *roots: the nodes to start the linearization process from. Use the
             unpacking operator `*` to pass a list of nodes.
 
-        boundary: stop visiting when reaching nodes in the boundary set.
+        boundary: stop visiting when reaching nodes in the boundary (any
+            container: a set, a ``weakref.WeakSet``).
 
     Returns
     -------
@@ -88,7 +91,7 @@ def forest(*roots: graph.Node, boundary: set[graph.Node] | None = None) -> list[
     visited: set[graph.Node] = set()
 
     # ensure the boundary is not none to simplify the check below
-    boundary = boundary if boundary is not None else set()
+    boundary = boundary if boundary is not None else ()
 
     def _visit(node: graph.Node) -> None:
         # Ensure we only visit a node at most once
@@ -177,10 +180,13 @@ def _get_dependencies(node: graph.Node) -> list[graph.Node]:
             deps.extend(branch_nodes)
         return deps
 
-    if isinstance(node, (graph.ProjectionOp, graph.AxisOp, graph.laplacian, graph.broadcast_to)):
+    if isinstance(node, (graph.ProjectionOp, graph.AxisOp, graph.laplacian, graph.broadcast_to, graph.replace_axes)):
         return [node.node]
 
-    if isinstance(node, (graph.constant, graph.placeholder)):
+    if isinstance(node, (graph.take, graph.group_sum)):
+        return [node.node, node.codes]
+
+    if isinstance(node, (graph.constant, graph.placeholder, graph.positions)):
         return []
 
     if isinstance(node, (graph.array_constant, graph.array_placeholder)):

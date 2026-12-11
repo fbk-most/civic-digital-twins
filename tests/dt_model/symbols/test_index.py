@@ -15,12 +15,13 @@ from civic_digital_twins.dt_model import (
     TimeseriesIndex,
     inputs,
 )
-from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis
+from civic_digital_twins.dt_model.axes import DOMAIN, TIME_AXIS, Axis, DomainAxis, SetType, TimeType
 from civic_digital_twins.dt_model.engine.frontend import graph, linearize
 from civic_digital_twins.dt_model.engine.numpybackend import executor
 from civic_digital_twins.dt_model.model.index import (
     CategoricalIndex,
     ConditionalCategoricalIndex,
+    Distribution,
     DistributionIndex,
     named_shape,
 )
@@ -492,6 +493,55 @@ def test_index_signed_function_call_does_not_warn(recwarn):
     assert len(recwarn) == 0
 
 
+_SPACE = Axis("space", DOMAIN)
+
+
+def _disjoint_operands() -> tuple[TimeseriesIndex, Index]:
+    return TimeseriesIndex("a", np.array([1.0, 2.0])), Index("b", np.array([1.0, 2.0, 3.0]), axes=(_SPACE,))
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(lambda n: graph.exp(n), id="exp"),
+        pytest.param(lambda n: n + 1.0, id="plus-scalar"),
+        pytest.param(lambda n: -n, id="negate"),
+        pytest.param(lambda n: graph.where(n > 0.0, n, 0.0), id="where"),
+    ],
+)
+def test_index_warns_on_an_outer_product_inside_the_formula(wrap):
+    """An outer product anywhere in the formula warns, not only at its root."""
+    a, b = _disjoint_operands()
+    with pytest.warns(AxesInferenceWarning, match="broader than any single operand"):
+        Index("c", wrap(a * b))
+
+
+def test_index_warns_on_an_unsigned_function_call_inside_the_formula():
+    """An unsigned function_call anywhere in the formula warns."""
+    a, _ = _disjoint_operands()
+    with pytest.warns(AxesInferenceWarning, match="function_call"):
+        Index("r", graph.function_call("smooth", a.node) * 2.0)
+
+
+def test_index_outer_product_reduced_along_one_of_its_axes_warns(recwarn):
+    """An outer product warns even when a reduction removes its axes; declaring the result's axes silences it."""
+    a, b = _disjoint_operands()
+    with pytest.warns(AxesInferenceWarning, match="broader than any single operand"):
+        Index("c", (a * b).sum(axis=_SPACE))
+    recwarn.clear()
+    Index("d", (a * b).sum(axis=_SPACE), axes=(TIME_AXIS,))
+    assert len(recwarn) == 0
+
+
+def test_index_formula_stops_at_other_formula_indexes(recwarn):
+    """An index built from a formula was checked when created: using it later does not warn again."""
+    a, b = _disjoint_operands()
+    product = Index("ab", a * b, axes=(TIME_AXIS, _SPACE))
+    Index("c", graph.exp(product) + 1.0)
+    Index("d", product)
+    assert len(recwarn) == 0
+
+
 # ---------------------------------------------------------------------------
 # Reduction-axis default resolution
 # ---------------------------------------------------------------------------
@@ -833,6 +883,14 @@ def test_index_neg_evaluates_correctly():
 # ---------------------------------------------------------------------------
 
 
+def test_frozen_scipy_distributions_are_distributions():
+    """Frozen scipy distributions, continuous and discrete, satisfy Distribution for Pyright and at run time."""
+    continuous: Distribution = stats.norm(loc=2.0, scale=0.1)
+    discrete: Distribution = stats.poisson(mu=3.0)
+    assert isinstance(continuous, Distribution)
+    assert isinstance(discrete, Distribution)
+
+
 def test_distribution_index_distribution_property():
     """DistributionIndex.distribution returns the callable used at construction."""
     from scipy import stats
@@ -1146,139 +1204,365 @@ def test_categorical_index_weight_free_repr_shows_support():
 
 
 # ---------------------------------------------------------------------------
-# named_shape() factory
+# Shape classes: Index subclasses fixing their axes with the axes= class keyword
 # ---------------------------------------------------------------------------
 
+_ROW = Axis("row", DOMAIN)
+_COL = Axis("col", DOMAIN)
 
-def test_named_shape_plain_index_construction():
-    """The generated plain-Index type builds an array_placeholder over the declared axes."""
-    row_axis = Axis("row", DOMAIN)
-    col_axis = Axis("col", DOMAIN)
-    MatrixIndex, _, _ = named_shape("Matrix", (row_axis, col_axis))
 
+class MatrixIndex(Index, axes=(_ROW, _COL)):
+    """A shape class over (row, col)."""
+
+
+class ConstMatrixIndex(ConstIndex, MatrixIndex):
+    """The constant variant of MatrixIndex."""
+
+
+class DistributionMatrixIndex(DistributionIndex, MatrixIndex):
+    """The distribution variant of MatrixIndex."""
+
+
+def test_shape_class_fixes_its_axes():
+    """The axes= class keyword sets FIXED_AXES; the variants inherit it."""
+    assert MatrixIndex.FIXED_AXES == (_ROW, _COL)
+    assert ConstMatrixIndex.FIXED_AXES == (_ROW, _COL)
+    assert DistributionMatrixIndex.FIXED_AXES == (_ROW, _COL)
+    assert TimeseriesIndex.FIXED_AXES == (TIME_AXIS,)
+    assert not hasattr(Index, "FIXED_AXES")
+
+
+def test_shape_class_plain_index_construction():
+    """The plain shape class builds an array_placeholder over its axes."""
     arr = np.arange(6.0).reshape(2, 3)
     idx = MatrixIndex("m", arr)
-    assert idx.axes == (row_axis, col_axis)
+    assert idx.axes == (_ROW, _COL)
     assert isinstance(idx.node, graph.array_placeholder)
-    assert idx.node.output_axes == (row_axis, col_axis)
+    assert idx.node.output_axes == (_ROW, _COL)
     default = idx.concrete_default
     assert isinstance(default, np.ndarray)
     assert np.array_equal(default, arr)
+    assert MatrixIndex("p").node.output_axes == (_ROW, _COL)
 
 
-def test_named_shape_const_index_construction():
-    """The generated Const-Index type builds an array_constant over the declared axes."""
-    row_axis = Axis("row", DOMAIN)
-    col_axis = Axis("col", DOMAIN)
-    _, ConstMatrixIndex, _ = named_shape("Matrix", (row_axis, col_axis))
-
-    arr = np.arange(6.0).reshape(2, 3)
-    idx = ConstMatrixIndex("m", arr)
-    assert idx.axes == (row_axis, col_axis)
+def test_shape_class_const_index_construction():
+    """The ConstIndex base decides the behaviour: the node is baked, not a placeholder."""
+    idx = ConstMatrixIndex("m", np.arange(6.0).reshape(2, 3))
+    assert idx.axes == (_ROW, _COL)
     assert type(idx.node) is graph.array_constant
-    assert idx.node.output_axes == (row_axis, col_axis)
     assert idx.is_abstract is False
+    assert isinstance(idx, MatrixIndex)
+    assert ConstMatrixIndex.__mro__.index(ConstIndex) < ConstMatrixIndex.__mro__.index(MatrixIndex)
 
 
-def test_named_shape_distribution_index_construction():
-    """The generated Distribution-Index type requires an explicit shape= and samples that shape."""
-    row_axis = Axis("row", DOMAIN)
-    col_axis = Axis("col", DOMAIN)
-    _, _, DistributionMatrixIndex = named_shape("Matrix", (row_axis, col_axis))
-
+def test_shape_class_distribution_index_construction():
+    """The DistributionIndex variant takes its axes from the shape class and needs shape=."""
     idx = DistributionMatrixIndex("m", stats.norm, {"loc": 0.0, "scale": 1.0}, shape=(2, 3))
-    assert idx.axes == (row_axis, col_axis)
+    assert idx.axes == (_ROW, _COL)
     assert idx.shape == (2, 3)
-    rng = np.random.default_rng(0)
-    samples = idx.sample(rng=rng, size=5)
-    assert samples.shape == (5, 2, 3)
+    assert isinstance(idx, MatrixIndex)
+    assert idx.sample(rng=np.random.default_rng(0), size=5).shape == (5, 2, 3)
+    with pytest.raises(ValueError, match=r"^DistributionMatrixIndex 'n': shape= is required, one size per axis of"):
+        DistributionMatrixIndex("n", stats.norm, {"loc": 0.0, "scale": 1.0})
 
 
-def test_named_shape_fixed_axes_contract_enforcement():
-    """A field typed as the generated plain-Index type rejects a value with mismatched axes.
+def test_shape_class_formula_is_checked_against_its_axes():
+    """A formula given to a shape class is checked against its axes."""
+    total = MatrixIndex("a", np.zeros((2, 3))) + 1.0
+    assert MatrixIndex("b", total).output_axes == total.output_axes
+    with pytest.raises(ValueError, match=r"declared axes .* do not match"):
+        MatrixIndex("c", TimeseriesIndex("t", np.zeros(2)))  # type: ignore[arg-type]
 
-    Mirrors test_field_with_mismatched_shape_is_rejected for TimeseriesIndex.
-    """
-    row_axis = Axis("row", DOMAIN)
-    col_axis = Axis("col", DOMAIN)
-    other_axis = Axis("other", DOMAIN)
-    MatrixIndex, _, _ = named_shape("Matrix", (row_axis, col_axis))
+
+def test_shape_class_variants_fit_a_shape_class_field():
+    """Each variant fits a field annotated with the shape class; others are rejected by their axes."""
 
     @inputs
     class Inputs:
-        field: MatrixIndex  # type: ignore[valid-type]
+        field: MatrixIndex
 
-    matching = MatrixIndex("field", np.zeros((2, 3)))
-    inst = Inputs(field=matching)
-    assert inst.field is matching
+    for value in (
+        MatrixIndex("p", np.zeros((2, 3))),
+        ConstMatrixIndex("c", np.zeros((2, 3))),
+        DistributionMatrixIndex("d", stats.norm, {"loc": 0.0, "scale": 1.0}, shape=(2, 3)),
+    ):
+        assert Inputs(field=value).field is value
 
-    mismatched = Index("field", np.zeros((2,)), axes=(other_axis,))
+    mismatched = Index("field", np.zeros((2,)), axes=(Axis("other", DOMAIN),))
     with pytest.raises(ValueError, match=r"declared axes .* do not match the actual output_axes"):
         Inputs(field=mismatched)  # type: ignore[arg-type]
 
 
-def test_named_shape_const_mro_resolves_construction_to_const_index():
-    """The ConstIndex base wins for construction: the node is baked, not a placeholder."""
-    row_axis = Axis("row", DOMAIN)
-    col_axis = Axis("col", DOMAIN)
-    MatrixIndex, ConstMatrixIndex, _ = named_shape("Matrix", (row_axis, col_axis))
+def test_shape_class_accepts_its_axes_in_another_order():
+    """An explicit axes= with the same axes in another order lays the array out in that order."""
+    idx = MatrixIndex("m", np.zeros((3, 2)), axes=(_COL, _ROW))
+    assert idx.axes == (_COL, _ROW)
+    assert idx.sizes == {"col": 3, "row": 2}
 
-    idx = ConstMatrixIndex("m", np.zeros((2, 3)))
-    assert isinstance(idx.node, graph.array_constant)
-    assert idx.is_abstract is False
-    assert ConstMatrixIndex.__mro__.index(ConstIndex) < ConstMatrixIndex.__mro__.index(MatrixIndex)
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda axes: MatrixIndex("m", np.zeros(2), axes=axes), id="index"),
+        pytest.param(lambda axes: ConstMatrixIndex("m", np.zeros(2), axes=axes), id="const"),
+        pytest.param(
+            lambda axes: DistributionMatrixIndex("m", stats.norm, {"loc": 0.0, "scale": 1.0}, axes=axes, shape=(2,)),
+            id="distribution",
+        ),
+    ],
+)
+def test_shape_class_rejects_other_axes(build):
+    """An explicit axes= naming other axes than the shape class's raises."""
+    with pytest.raises(ValueError, match=r"'m': axes=\(row,\), but \w+ fixes the axes \(row, col\)"):
+        build((_ROW,))
+
+
+def test_variant_may_declare_the_axes_itself():
+    """A variant may declare the axes with the class keyword instead of inheriting the shape class."""
+
+    class ConstRowIndex(ConstIndex, axes=(_ROW,)): ...
+
+    idx = ConstRowIndex("r", np.zeros(2))
+    assert idx.output_axes == (_ROW,)
+    assert not isinstance(idx, MatrixIndex)
+
+
+def test_shape_class_cannot_change_inherited_axes():
+    """A subclass of a shape class may repeat its axes, but not declare others."""
+
+    class SameMatrixIndex(MatrixIndex, axes=(_COL, _ROW)): ...
+
+    assert SameMatrixIndex.FIXED_AXES == (_COL, _ROW)
+    with pytest.raises(TypeError, match=r"OtherIndex: a shape class has one set of axes, but it is given"):
+
+        class OtherIndex(MatrixIndex, axes=(_ROW,)): ...
+
+
+def test_shape_class_cannot_combine_shapes():
+    """Two shape classes with different axes cannot be combined."""
+    with pytest.raises(
+        TypeError, match=r"MixedIndex: a shape class has one set of axes, but it is given \(row, col\) and \(time,\)"
+    ):
+
+        class MixedIndex(MatrixIndex, TimeseriesIndex): ...
+
+
+def test_shape_class_rejects_repeated_axes():
+    """A shape class lists each axis once."""
+    with pytest.raises(TypeError, match=r"RepeatedIndex: axes=\(row, row\) lists an axis more than once"):
+
+        class RepeatedIndex(Index, axes=(_ROW, _ROW)): ...
+
+
+def test_shape_class_conforms_to_timeseries_index():
+    """A shape class over TIME_AXIS behaves like TimeseriesIndex."""
+
+    class TimeIndex(Index, axes=(TIME_AXIS,)): ...
+
+    arr = np.array([1.0, 2.0, 3.0])
+    assert TimeIndex("t", arr).output_axes == TimeseriesIndex("t", arr).output_axes
+    assert (TimeIndex("t", arr) + 1.0).output_axes == (TimeseriesIndex("t", arr) + 1.0).output_axes
+
+
+def test_named_shape_is_deprecated():
+    """named_shape() warns and returns the three shape classes, built with the class keyword."""
+    with pytest.warns(DeprecationWarning, match=r"named_shape\(\) is deprecated .* class GridIndex\(Index, axes=...\)"):
+        GridIndex, ConstGridIndex, DistributionGridIndex = named_shape("Grid", (_ROW, _COL))
+    assert GridIndex.FIXED_AXES == (_ROW, _COL)
+    assert issubclass(ConstGridIndex, ConstIndex) and issubclass(ConstGridIndex, GridIndex)
+    assert issubclass(DistributionGridIndex, DistributionIndex) and issubclass(DistributionGridIndex, GridIndex)
+    assert ConstGridIndex("g", np.zeros((2, 3))).output_axes == (_ROW, _COL)
 
 
 # ---------------------------------------------------------------------------
-# named_shape() — conformance with the hand-written TimeseriesIndex trio
+# Construction-time shape checks: rank against axes=, sizes against declared lengths
 # ---------------------------------------------------------------------------
 
-
-def test_named_shape_time_conformance_fixed_axes_and_output_axes():
-    """named_shape("Time", (TIME_AXIS,)) matches TimeseriesIndex's FIXED_AXES and output_axes."""
-    TimeIndex, ConstTimeIndex, _ = named_shape("Time", (TIME_AXIS,))
-    assert TimeIndex.FIXED_AXES == TimeseriesIndex.FIXED_AXES
-
-    arr = np.array([1.0, 2.0, 3.0])
-    generated = TimeIndex("t", arr)
-    handwritten = TimeseriesIndex("t", arr)
-    assert generated.output_axes == handwritten.output_axes
-
-    generated_const = ConstTimeIndex("t", arr)
-    handwritten_const = ConstTimeseriesIndex("t", arr)
-    assert generated_const.output_axes == handwritten_const.output_axes
+_ZONE = DomainAxis("zone", type=SetType())
+_HOUR = DomainAxis("hour", type=TimeType(length=24))
 
 
-def test_named_shape_time_conformance_contract_boundary():
-    """A generated TimeIndex field and a hand-written TimeseriesIndex field behave identically."""
-    TimeIndex, _, _ = named_shape("Time", (TIME_AXIS,))
-    x = Axis("x", DOMAIN)
-
-    @inputs
-    class GeneratedInputs:
-        field: TimeIndex  # type: ignore[valid-type]
-
-    @inputs
-    class HandwrittenInputs:
-        field: TimeseriesIndex
-
-    matching = TimeIndex("field", np.array([1.0, 2.0]))
-    assert GeneratedInputs(field=matching).field is matching
-    handwritten_matching = TimeseriesIndex("field", np.array([1.0, 2.0]))
-    assert HandwrittenInputs(field=handwritten_matching).field is handwritten_matching
-
-    mismatched = Index("field", np.array([1.0, 2.0]), axes=(x,))
-    with pytest.raises(ValueError, match=r"declared axes .* do not match the actual output_axes"):
-        GeneratedInputs(field=mismatched)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match=r"declared axes .* do not match the actual output_axes"):
-        HandwrittenInputs(field=mismatched)  # type: ignore[arg-type]
+@pytest.mark.parametrize("cls", [Index, ConstIndex])
+def test_array_without_axes_is_rejected_at_construction(cls):
+    """An array without axes= is not taken for a scalar: it fails at the constructor, naming the shape."""
+    with pytest.raises(
+        ValueError,
+        match=rf"^{cls.__name__} 'u': the value is a 1-D array of shape \(4,\) but no axes= were given",
+    ):
+        cls("u", np.arange(4.0))
 
 
-def test_named_shape_time_conformance_arithmetic():
-    """TimeIndex(...) + 1.0 produces the same output_axes as TimeseriesIndex(...) + 1.0."""
-    TimeIndex, _, _ = named_shape("Time", (TIME_AXIS,))
-    arr = np.array([1.0, 2.0, 3.0])
+@pytest.mark.parametrize("cls", [Index, ConstIndex])
+def test_array_with_empty_axes_is_rejected_at_construction(cls):
+    """axes=() declares a scalar, so an array with dimensions is rejected too."""
+    with pytest.raises(ValueError, match=r"2-D array of shape \(2, 3\) but no axes= were given"):
+        cls("u", np.zeros((2, 3)), axes=())
 
-    generated_sum = TimeIndex("t", arr) + 1.0
-    handwritten_sum = TimeseriesIndex("t", arr) + 1.0
-    assert generated_sum.output_axes == handwritten_sum.output_axes
+
+@pytest.mark.parametrize("cls", [Index, ConstIndex])
+def test_scalar_values_without_axes_are_accepted(cls):
+    """Python scalars and 0-d arrays remain valid scalar values."""
+    assert cls("a", 3.0).output_axes == ()
+    assert cls("b", np.float64(3.0)).output_axes == ()
+    assert cls("c", np.array(3.0)).output_axes == ()
+
+
+@pytest.mark.parametrize("cls", [Index, ConstIndex])
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        pytest.param(
+            np.zeros((2, 3)), r"axes=\(zone,\) declares 1 dimension but the value has shape \(2, 3\)", id="too-many"
+        ),
+        pytest.param(3.0, r"axes=\(zone,\) declares 1 dimension but the value has shape \(\)", id="scalar"),
+    ],
+)
+def test_rank_mismatch_with_axes_is_rejected_at_construction(cls, value, message):
+    """The array's rank must equal len(axes); the error names the index, the axes and the shape."""
+    with pytest.raises(ValueError, match=rf"^{cls.__name__} 'v': " + message):
+        cls("v", value, axes=(_ZONE,))
+
+
+@pytest.mark.parametrize("cls", [Index, ConstIndex])
+def test_transposed_array_is_rejected_against_a_declared_length(cls):
+    """A (24, 3) array declared over (zone, hour) with hour of length 24 fails at the constructor."""
+    with pytest.raises(
+        ValueError,
+        match=rf"^{cls.__name__} 'inflow': axis 'hour' declares length=24, but the value has size 3 along it",
+    ):
+        cls("inflow", np.zeros((24, 3)), axes=(_ZONE, _HOUR))
+
+
+@pytest.mark.parametrize("cls", [Index, ConstIndex])
+def test_size_one_and_declared_length_are_accepted(cls):
+    """Each dimension may be 1 (constant along the axis) or the declared length."""
+    assert cls("full", np.zeros((3, 24)), axes=(_ZONE, _HOUR)).sizes == {"zone": 3, "hour": 24}
+    assert cls("flat", np.zeros((3, 1)), axes=(_ZONE, _HOUR)).sizes == {"zone": 3, "hour": 1}
+
+
+def test_timeseries_index_checks_its_fixed_axis():
+    """TimeseriesIndex fixes axes=(time,), so a 2-D array is a rank mismatch."""
+    with pytest.raises(ValueError, match=r"^TimeseriesIndex 'ts': axes=\(time,\) declares 1 dimension"):
+        TimeseriesIndex("ts", np.zeros((2, 2)))
+
+
+class ZoneHourIndex(Index, axes=(_ZONE, _HOUR)):
+    """A shape class over (zone, hour), hour of length 24."""
+
+
+class ConstZoneHourIndex(ConstIndex, ZoneHourIndex):
+    """The constant variant of ZoneHourIndex."""
+
+
+def test_shape_class_checks_values_against_its_axes():
+    """A shape class checks values against its fixed axes, lengths included."""
+    with pytest.raises(ValueError, match=r"^ZoneHourIndex 'x': axis 'hour' declares length=24"):
+        ZoneHourIndex("x", np.zeros((3, 5)))
+    with pytest.raises(ValueError, match=r"^ConstZoneHourIndex 'y': axes=\(zone, hour\) declares 2 dimensions"):
+        ConstZoneHourIndex("y", np.zeros(3))
+
+
+def test_shaped_distribution_index_checks_shape_against_axes():
+    """shape= gets the same checks as a concrete array: rank and declared lengths."""
+    with pytest.raises(
+        ValueError,
+        match=r"^DistributionIndex 'd': axes=\(zone,\) declares 1 dimension but the value has shape \(2, 3\)",
+    ):
+        DistributionIndex("d", stats.norm, {"loc": 0.0, "scale": 1.0}, axes=(_ZONE,), shape=(2, 3))
+    with pytest.raises(
+        ValueError, match=r"^DistributionIndex 'e': axis 'hour' declares length=24, but the value has size 12"
+    ):
+        DistributionIndex("e", stats.norm, {"loc": 0.0, "scale": 1.0}, axes=(_HOUR,), shape=(12,))
+
+
+def test_formula_axes_must_have_types_compatible_with_the_formula():
+    """A formula's declared axes= with a conflicting same-name type is rejected, not just compared by name."""
+    hourly = Index("hourly", np.zeros(24), axes=(_HOUR,))
+    with pytest.raises(ValueError, match=r"axis 'hour' is declared with conflicting types"):
+        Index("scaled", hourly * 2.0, axes=(DomainAxis("hour", type=TimeType(length=12)),))
+    compatible = Index("scaled", hourly * 2.0, axes=(DomainAxis("hour", type=TimeType()),))
+    assert compatible.output_axes == (_HOUR,)
+
+
+def test_formula_combining_conflicting_same_name_axes_raises():
+    """Combining values whose same-name axes have conflicting types fails where the formula is built."""
+    a = Index("a", np.zeros(24), axes=(_HOUR,))
+    b = Index("b", np.zeros(24), axes=(DomainAxis("hour", type=SetType(length=24)),))
+    with pytest.raises(ValueError, match=r"axis 'hour' is declared with conflicting types .*different kinds of axis"):
+        Index("c", a + b)
+
+
+_LABELLED_ZONE = DomainAxis("zone", type=SetType(labels=("n", "s")))
+
+
+def test_formula_axes_equal_to_the_formula_keep_the_formula_node():
+    """Declaring exactly the formula's axes reuses the formula node."""
+    a = Index("a", np.zeros(2), axes=(_LABELLED_ZONE,))
+    formula = a.node * 2.0
+    assert Index("scaled", formula, axes=(_LABELLED_ZONE,)).node is formula
+
+
+def test_formula_axes_less_specific_than_the_formula_keep_the_formula_node():
+    """A generic declaration on a more specific formula adds nothing: the node and its types are the formula's."""
+    a = Index("a", np.zeros(2), axes=(_LABELLED_ZONE,))
+    formula = a.node * 2.0
+    idx = Index("scaled", formula, axes=(DomainAxis("zone"),))
+    assert idx.node is formula
+    assert idx.output_axes[0] is _LABELLED_ZONE
+
+
+def test_formula_axes_more_specific_than_the_formula_are_attached():
+    """A more specific declaration wraps the formula, so the index carries the declared type."""
+    a = Index("a", np.zeros(2), axes=(DomainAxis("zone"),))
+    formula = a.node * 2.0
+    idx = Index("scaled", formula, axes=(_LABELLED_ZONE,))
+    assert isinstance(idx.node, graph.broadcast_to)
+    assert idx.node.node is formula
+    assert idx.node.name == "scaled"
+    assert idx.output_axes[0] is _LABELLED_ZONE
+
+
+def test_conflicting_declarations_on_one_formula_are_detected_when_combined():
+    """Two indexes declaring conflicting labels over one untyped formula cannot be combined."""
+    a = Index("a", np.zeros(2), axes=(DomainAxis("zone"),))
+    y1 = Index("y1", a * 2.0, axes=(_LABELLED_ZONE,))
+    y2 = Index("y2", a * 3.0, axes=(DomainAxis("zone", type=SetType(labels=("s", "n"))),))
+    with pytest.raises(ValueError, match=r"axis 'zone' is declared with conflicting types .*different labels"):
+        Index("total", y1 + y2)
+
+
+def test_timeseries_formula_over_an_untyped_time_axis_carries_time_axis():
+    """A TimeseriesIndex formula over a plain time axis carries TIME_AXIS's TimeType."""
+    plain = Index("plain", np.zeros(3), axes=(Axis("time", DOMAIN),))
+    ts = TimeseriesIndex("ts", plain * 2.0)
+    assert ts.output_axes[0] is TIME_AXIS
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: Index("twice", np.ones((2, 2)), axes=(_ROW, _ROW)), id="value"),
+        pytest.param(lambda: Index("twice", None, axes=(_ROW, _ROW)), id="placeholder"),
+        pytest.param(lambda: ConstIndex("twice", np.ones((2, 2)), axes=(_ROW, _ROW)), id="constant"),
+        pytest.param(
+            lambda: Index("twice", ConstIndex("row", np.ones(2), axes=(_ROW,)) * 2.0, axes=(_ROW, _ROW)), id="formula"
+        ),
+        pytest.param(
+            lambda: DistributionIndex("twice", stats.norm, {"loc": 0.0, "scale": 1.0}, axes=(_ROW, _ROW), shape=(2, 2)),
+            id="distribution",
+        ),
+    ],
+)
+def test_index_rejects_repeated_axes(build):
+    """An index lists each of its axes once, however its value is given."""
+    with pytest.raises(ValueError, match=r"'twice': axes=\(row, row\) lists axis 'row' more than once"):
+        build()
+
+
+def test_ordered_axis_operators_reject_a_set_axis():
+    """Index.shift/roll/diff/cumulative go through the same check as the graph nodes."""
+    zone = DomainAxis("zone", type=SetType(labels=("n", "s")))
+    load = ConstIndex("load", np.array([1.0, 2.0]), axes=(zone,))
+    for call in (load.shift, load.roll, load.diff, load.cumulative):
+        with pytest.raises(ValueError, match=r"requires an ordered axis"):
+            call(axis=zone)

@@ -7,6 +7,419 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-10
+
+### Upgrading from 0.12.0
+
+The breaking changes, by what they affect; each is described under Changed.
+
+- **Reductions and per-axis operators** over a value constant along the axis
+  (a constant, or a value added with `.broadcast()`) range over the axis's
+  full length: the sum of a constant 10 over an axis of length 4 is 40
+  (*Axis lengths*).
+- **Axes without a length** raise at evaluation: declare `length=` or
+  `labels=` on an axis reached only through `.broadcast()` or a function's
+  output axes (*Axis lengths*).
+- **Array values** need `axes=` with one axis per dimension, and a size of 1
+  or the axis's length along each (*Axis lengths*).
+- **Same-name axes with different types** merge by refinement or raise;
+  contract fields reject values whose axes are less specifically typed than
+  the field's (*Same-name axes*).
+- **`shift`, `roll`, `diff` and `cumulative`** raise on an axis typed
+  `SetType`, whose members have no order (*Axis types*).
+- **Axis types** (`SetType`, `SequenceType`, `TimeType`, `SpaceType`) are
+  immutable, and subclasses must be frozen dataclasses (*Axis types*).
+- **Functions declaring `input_axes`/`output_axes`** receive and return
+  their declared axes last, in the declared order, and address them from the
+  end (`axis=-1`); their results are checked (*Function axis signatures*).
+- **Shape classes given an explicit `axes=`** must list the class's axes
+  (*Shape classes*).
+- **`CrossProductEnsemble`** enumerates every categorical by default; `str`
+  and `list[str]` overrides of a categorical condition its ancestors;
+  `DistributionEnsemble` and `PartitionedEnsemble` raise when the scenario
+  fixes a categorical whose parent they sample (*Categorical ensembles*).
+
+The APIs replaced in this release keep working with a `DeprecationWarning`
+(see Deprecated); Python 3.12 emits a `FutureWarning`.
+
+### Added
+
+**Axis lengths**
+
+- Every domain type declares an optional `length` and optional `labels`:
+  `SetType(length=, labels=)`, `SequenceType(length=, labels=)`,
+  `TimeType(length=, labels=)`, and
+  `SpaceType(spacing, boundary, length=, labels=)`. `labels` names the
+  positions of the axis, in order (distinct, non-empty strings), and sets
+  its length; results can be selected by label on such an axis (see
+  *Result readers*). On an ordered axis, `shift`, `roll`, `diff` and
+  `cumulative` move values between positions and the labels stay in place.
+  Arrays carrying an axis with a declared length must have that size or 1
+  along it.
+- **One length per axis per evaluation**, resolved before the evaluation
+  runs: the axis's declared length, otherwise the common size of the values
+  carrying it (other than 1), otherwise 1. `executor.State.domain_extents`
+  holds the lengths, in the order of `State.domain_axes`.
+- **DOMAIN axes of length 0** — an entity axis with no entities:
+  `SequenceType(length=0)`, `SetType(labels=())`, or values of size 0.
+  `AxisLayout` accepts size 0 for DOMAIN axes (PARAMETER and ENSEMBLE axes
+  keep a positive size). Over an empty axis, `sum` and `count_nonzero` give
+  0, `prod` 1, `any` `False`, `all` `True`; `mean`, `std`, `var` and `median`
+  give NaN with NumPy's warning; `min`, `max` and `quantile` raise
+  `ValueError` naming the node and the axis; shape-preserving operators give
+  an empty result.
+
+**Axis types**
+
+- `SetType`, `SequenceType`, `TimeType` and `SpaceType` are frozen
+  dataclasses, and a library can subclass them with
+  `@dataclasses.dataclass(frozen=True)`, adding fields (`None` meaning
+  unspecified), e.g. a set type carrying the network its members belong to.
+  Same-name declarations unify (see *Same-name axes* under Changed): the
+  result is of the more specific class, and each field, added ones
+  included, is unified on its own — an unspecified field takes the other
+  side's value, two values must be equal. The result is one of the
+  declarations or a new instance built with `dataclasses.replace`, and, with
+  single inheritance, does not depend on the order of the declarations,
+  however many meet. Creating an instance of a subclass not declared as a
+  dataclass, or redeclaring a constructor field of a base class with
+  `init=False`, raises `TypeError`.
+
+**Shape classes**
+
+- An `Index` subclass fixes its axes with the `axes=` class keyword, and
+  its variants inherit them:
+  `class ZoneTimeIndex(Index, axes=(ZONE, TIME_AXIS)): ...`,
+  `class ConstZoneTimeIndex(ConstIndex, ZoneTimeIndex): ...`,
+  `class DistributionZoneTimeIndex(DistributionIndex, ZoneTimeIndex): ...`.
+  Instances take the class's axes when `axes=` is not passed (a
+  `DistributionIndex` variant still takes `shape=`). Pyright accepts each
+  variant in a field annotated with the shape class, which the run-time
+  contract check verifies by axes, as for `TimeseriesIndex`.
+- `Annotated[Index, Axes(...)]` declares a field's axes inline, checked like
+  a shape-class field, also as the element type of a `list[...]` or
+  `dict[str, ...]` field. `Annotated[ConstIndex, Axes(...)]` and
+  `Annotated[DistributionIndex, Axes(...)]` also fix the kind of index.
+  `Axes` is exported from `civic_digital_twins.dt_model`.
+
+**Result readers**
+
+- `EvaluationResult.expected(index, axes=None)` — the expected value over
+  the ensemble, as a `LabeledArray` over the PARAMETER axes and the DOMAIN
+  axes `index` carries. `EvaluationResult.samples(index, axes=None)` — the
+  ensemble's samples, as a `LabeledArray` that also keeps the ENSEMBLE axes;
+  their weights are `factorized_weights`. Both return every axis at the
+  evaluation's full size (a value constant along an axis is repeated along
+  it, a deterministic index along the ENSEMBLE axes), as a read-only view.
+  `axes=` gives the result's axes in the order wanted, by object or by name.
+- `LabeledArray`: `.axes` (the `Axis` objects) and `.sizes`; `.isel()`
+  selects by position (Python or NumPy integers, slices); `.sel()` selects by
+  label or by a list of labels (kept in the given order; lists on several
+  axes cross); `.transpose(*axes)` changes the order of the axes, across
+  roles; `.labels` gives the labels of the labelled axes, which `.to_xarray()`
+  passes as coordinates. The constructor accepts an `AxisLayout` or any
+  `(axis, size)` pairs; `.layout` is available while the axes are grouped by
+  role.
+
+**Categorical ensembles**
+
+- `CategoricalSamplingWarning` — a `UserWarning` subclass, exported from
+  `civic_digital_twins.dt_model`, emitted once per categorical that
+  `CrossProductEnsemble` samples instead of enumerating, naming it, its
+  number of outcomes and the limit. Filter it with
+  `warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)`.
+- A `ConditionalCategoricalIndex` accepts `list[str]` overrides (a set of
+  allowed outcomes) and `dict[str, float]` overrides (new probabilities, the
+  same under every outcome of its parents), like a `CategoricalIndex`.
+- `EvaluationResult.probabilities(by=...)` and `EvaluationResult.expected(idx, by=...)`
+  read a result by categorical outcome: the joint probabilities of the
+  outcomes of the categoricals in `by`, and the expected value of `idx` given
+  them, with the weights renormalised and the other categoricals
+  marginalised. Each categorical gives a DOMAIN axis named after it and
+  labelled with its support (`.sel(weather="rainy")`). An outcome without
+  samples has probability 0 and expected value NaN. Exact for
+  `CrossProductEnsemble`, estimates for sampling ensembles.
+
+**Moving a value between axes**
+
+- `replace_axis(old, new)` and `replace_axes({old: new, ...})` on
+  `GenericIndex` and `graph.Node` — the same value carried by other DOMAIN
+  axes, so that code written over different axes for one dimension (a
+  model's `local_time`, a library's `time`) can exchange values. The axis on
+  the result is the target refined with what the source declares
+  (`axes.replaced_axis`); all pairs apply at once, so `{a: b, b: a}` swaps
+  two axes. The value must carry every source, and no target that is not
+  also a source; types must merge by refinement. A source and its target
+  have one length in an evaluation: either takes the other's when it has
+  none. The graph node is `graph.replace_axes`; the NumPy backend evaluates
+  it as a transposed view (`kernels.replace_axes`).
+
+**Per-entity lookup and group sums**
+
+- `take(codes, axis)` on `GenericIndex` and `graph.Node`, and
+  `graph.take(table, codes, axis)` — reads a table over a category axis at
+  each entity's category: `table.take(codes, axis=CATEGORY)`, with `table`
+  over `CATEGORY` and `codes` over `ENTITY`, gives one value per entity: the
+  table's value at that entity's category. As `numpy.take`, the result carries
+  the table's axes with `axis` replaced by the axes of the codes. On an axis
+  with labels the codes are labels, otherwise integer positions; the labels
+  are the evaluation's, so the table may carry the axis generic. Unknown
+  labels and positions outside the axis raise `ValueError`: constant codes
+  when `take` is called, as far as the evaluation cannot change them, and
+  every code when evaluated. The graph node is `graph.take`; the NumPy backend
+  evaluates it with `np.take_along_axis` (`kernels.take`).
+- `group_sum(codes, axis, over=...)` on `GenericIndex` and `graph.Node`, and
+  `graph.group_sum(values, codes, axis, over=...)` — adds up each entity's
+  value into the member of `axis` its code names:
+  `flow.group_sum(target, axis=NODE)`, with `flow` over `(EDGE, MODE)` and
+  `target` over `EDGE`, gives the inflow of each node over `(NODE, MODE)`.
+  A member no code names gets 0. `over=` lists the axes of the codes to add
+  up along, and may be omitted when the codes carry one DOMAIN axis. The
+  length and the labels of `axis` are the evaluation's, so a model may pass
+  the axis generic (`SetType()`) while its input data declares the labels.
+  Codes follow the rules of `take`. The graph node is `graph.group_sum`;
+  the NumPy backend evaluates it with `np.add.at` (`kernels.group_sum`).
+- `graph.positions(axis)` — the position of each member of `axis`, 0 to
+  n-1, at the length the evaluation gives the axis:
+  `graph.positions(NODE).take(codes, axis=NODE)` turns label codes into
+  positions, for a function that addresses members by position.
+
+**Other additions**
+
+- `axes.refine_axis(first, second)` — merges two same-name axes into the one
+  carrying both type declarations (see *Same-name axes* under Changed).
+  Domain types and boundary conditions compare and hash by value.
+- `numpy_ast.graph_node_to_numpy_code(..., domain_extents=)` — with the
+  evaluation's lengths, the generated code expands operands as the executor
+  does (`kernels.expand_to_extent`), so `DTMODEL_ENGINE_FLAGS=trace` output
+  replays to the printed values.
+- `engine.frontend.graph.FunctionSignature`, `function_call.signature` and
+  `function_call.signature_of(input_axes, output_axes)` — the complete axis
+  signature of a call (see *Function axis signatures* under Changed).
+  `kernels.to_signature` and `kernels.from_signature` lay out a function's
+  arguments and result; `numpy_ast.graph_node_to_numpy_code(..., signature=)`
+  renders them, so trace output replays a signed function as the executor
+  calls it.
+- The public `graph` module exports `minimum`, `logical_and`, `logical_or`,
+  `logical_xor`, `logical_not`, `sqrt`, `abs`, `sign`, `floor`, `ceil` and
+  `round`, mirroring NumPy:
+  `graph.minimum(graph.maximum(x, 0.0), 1.0)` clamps `x` to `[0, 1]`.
+  Element-wise operations and `where` accept scalar operands for Pyright
+  as well as at run time.
+
+### Changed
+
+**Axis lengths**
+
+- **Breaking:** reductions (`sum`, `mean`, … `quantile`) and per-axis
+  operators (`shift`, `roll`, `cumulative`, `diff`, `gradient`, `laplacian`)
+  range over the axis's full length, including where a value is stored with
+  size 1 along it — a constant, or a value added to the axis with
+  `.broadcast()`. The sum of a constant 10 over an axis of length 4 is 40,
+  where 0.12.0 gave 10; its cumulative sum is `[10, 20, 30, 40]`. Results of
+  `sum`, `prod`, `count_nonzero`, `cumulative`, `shift`, `diff`, `gradient`
+  and `laplacian` on such values change without an error; `mean`, `std`,
+  `var`, `median`, `min`, `max` and `quantile` of a constant, and its `roll`,
+  are unchanged.
+- **Breaking:** an axis with no length — reached only through `.broadcast()`
+  or a function's declared output axes, with no declared length — raises
+  `ValueError` at evaluation, suggesting `length=` or `labels=`; 0.12.0
+  evaluated it at size 1. Values carrying one axis with different sizes
+  (other than 1) raise `ValueError` naming the values and their sizes.
+- **Breaking:** an array value (`Index`, `ConstIndex`, shaped
+  `DistributionIndex`, `Scenario` overrides) needs `axes=` with one axis per
+  dimension, and its size along each axis must be 1 or the axis's declared
+  length. `ValueError` otherwise, naming the index, the axes and the shape;
+  0.12.0 accepted an array without `axes=` as a scalar-shaped value, and
+  reported a rank mismatch as an unrelated `zip()` error.
+
+**Same-name axes**
+
+- **Breaking:** axes with the same name and role, declared with different
+  types, merge by refinement wherever they meet (operands of a formula, an
+  operator's axis argument, `.broadcast()`, the axes of an evaluation): an
+  untyped axis takes the other's type; two types must be of the same class,
+  or one a subclass of the other, and agree on every field both declare,
+  `length` and `labels` declared on one side applying to both. The merged
+  type is of the more specific class: `SequenceType(length=24)` and
+  `TimeType()` give `TimeType(length=24)`, so a contract declaring a
+  `SequenceType` axis accepts a `TimeType` value. Types of unrelated classes
+  (`SetType` and `SequenceType`, `TimeType` and `SpaceType`) conflict. An
+  evaluation merges every declaration the model makes of each axis it
+  evaluates, also when it evaluates only some of the outputs.
+  Conflicting types raise `ValueError` naming the
+  axis and both types. The merge does not depend on operand order; in 0.12.0
+  one of the types was kept, depending on the order of the operands.
+- **Breaking:** an `Inputs`/`Outputs`/`Expose` field whose `FIXED_AXES` is
+  more specifically typed than the value's axes rejects the value: for
+  example, a value over a plain `Axis("time", DOMAIN)` in a
+  `TimeseriesIndex` field. A value more specific than the contract is
+  accepted.
+- A formula's `axes=` more specific than the formula (e.g. labels on an axis
+  the formula carries untyped) is attached to the formula through
+  `broadcast_to`, so its value carries the declared type.
+
+**Axis types**
+
+- **Breaking:** `shift`, `roll`, `diff` and `cumulative` raise `ValueError`
+  on an axis typed `SetType` (or a subclass), whose members have no order:
+  they follow the order of the positions along the axis. Untyped axes and
+  the `SequenceType` family (`TimeType`, `SpaceType`) are ordered. In 0.12.0
+  they ran on any axis.
+- **Breaking:** `SetType`, `SequenceType`, `TimeType` and `SpaceType`
+  instances are immutable: assigning an attribute raises
+  `dataclasses.FrozenInstanceError`.
+
+**Function axis signatures**
+
+- **Breaking:** a function declaring `input_axes`/`output_axes`
+  (`NumpyBackend.adapt`) receives each argument with the parameter and
+  ensemble dimensions first, then the argument's declared axes in the
+  declared order, each at the axis's full length, without the other DOMAIN
+  axes; it returns the leading dimensions followed by `output_axes` in the
+  declared order, and the executor places the result in the evaluation's
+  layout. In 0.12.0 it received each argument in the evaluation's layout, with
+  the DOMAIN axes sorted by name and size 1 along the axes the argument does
+  not carry. A signed function addresses its declared axes from the end
+  (`axis=-1`, `v[..., 0]`).
+- **Breaking:** each argument must carry the axes its `input_axes` entry
+  lists, in any order, with compatible types; 0.12.0 required the same order.
+  A partial declaration is completed only where there is one way to do it:
+  `input_axes` alone when every entry lists the same axes in the same order,
+  `output_axes` alone when no argument carries more than one axis. Otherwise
+  `ValueError` asks for the missing half.
+- **Breaking:** the signature of the functor supplied at evaluation applies.
+  If the call was also built with `functor=`, the two must be equal; a
+  signature declared only at evaluation must not add output axes to the
+  call's. `ValueError` otherwise, naming the function.
+- **Breaking:** every function result is checked against the evaluation's
+  layout. Dimensions before the DOMAIN axes that do not broadcast to the
+  arguments', or a size other than 1 or the axis's length (or other than 1
+  along an axis the call does not carry), raise `InvalidFunctionResult`
+  naming the function and the axis. `InvalidFunctionResult`
+  (`engine.numpybackend.executor`) is a `ValueError`.
+
+**Shape classes**
+
+- **Breaking:** an index of a class carrying `FIXED_AXES` (e.g. one built
+  by `named_shape`) given an explicit `axes=` must list the class's axes, in
+  any order; other axes raise `ValueError`. A `named_shape` class in 0.12.0
+  used the explicit axes. A class combining two shape classes with
+  different axes, or redeclaring its base's axes as others, raises
+  `TypeError`.
+- The `DistributionIndex` variant built by `named_shape` is a subclass of
+  the plain shape class, like the `ConstIndex` variant.
+
+**Result readers**
+
+- `EvaluationResult.layout_of(index)` describes the `LabeledArray` returned
+  by `expected(index)`, each axis at the evaluation's full size.
+- `LabeledArray`'s `repr` shows the axis names as `axes=`.
+
+**Categorical ensembles**
+
+- **Breaking:** `CrossProductEnsemble`'s `max_categorical_size` defaults to
+  `None`: every categorical is enumerated, with exact branch weights, whatever
+  its number of outcomes. A categorical with more than 20 outcomes, sampled
+  by default in 0.12.0, is enumerated: the ensemble is larger and its
+  results do not depend on the seed. `max_categorical_size=n` is a limit on
+  each categorical separately: those with more than `n` outcomes are sampled
+  (`n` draws), each with a `CategoricalSamplingWarning`, the others are still
+  enumerated; a value below 1 raises `ValueError`.
+- **Breaking:** a `str` or `list[str]` override of a categorical is evidence:
+  the scenario's distribution is the model's conditioned on it, and every
+  categorical is updated by Bayes' rule. Fixing or restricting a
+  `ConditionalCategoricalIndex` changes the probabilities of its ancestors:
+  with `P(rainy | july) = 0.3` and `P(rainy | august) = 0.2`, fixing the
+  weather to `"rainy"` gives `P(july) = 0.6` instead of the prior 0.5. A
+  `dict[str, float]` override is a model change, applied before
+  conditioning. Overrides of categoricals without parents behave as before.
+- **Breaking:** a `list[str]` override that repeats an outcome raises
+  `ValueError`.
+- **Breaking:** `DistributionEnsemble` and `PartitionedEnsemble` raise
+  `ValueError` when the scenario fixes a `ConditionalCategoricalIndex` whose
+  parent they sample: they sample each index independently and cannot
+  condition the parent on it. Use `CrossProductEnsemble`, or make the parent
+  a parameter axis.
+- `CrossProductEnsemble` enumerates a categorical fixed to one outcome, so it
+  appears in `assignments()`. A fixed categorical whose parent is a
+  parameter axis of the scenario keeps its value; if it also depends on an
+  enumerated categorical, `CrossProductEnsemble` raises `ValueError`, since
+  conditioning would need different weights for each parameter value.
+
+**Python versions**
+
+- Python 3.15 is supported and tested, alongside 3.12, 3.13 and 3.14. The
+  lock file pins versions with Python 3.15 wheels: numpy 2.5.5, scipy
+  1.18.1, pandas 3.1.2, matplotlib 3.11.2 (with contourpy 1.4.0 and
+  kiwisolver 1.5.1), and Pillow 13.0.0.
+
+### Deprecated
+
+- Python 3.12 — importing `civic_digital_twins` on Python 3.12 emits a
+  `FutureWarning`; support will be removed in a future milestone. Upgrade to
+  Python 3.13 or later.
+- `named_shape(prefix, axes)` — declare the shape classes directly (see
+  *Shape classes* under Added), which Pyright can check. Emits
+  `DeprecationWarning` and will be removed in a future milestone.
+- `EvaluationResult.expected_value(index)` — use `expected(index).values`
+  instead.  `expected_value()` returns the array at the size it is stored, so
+  `expected(index).values` can be larger along the axes a value is constant
+  on (e.g. `(24, 3)` instead of `(1, 3)`).  Emits `DeprecationWarning` and will be removed in a future milestone.
+- `EvaluationResult.labeled(index)` — use `expected(index)` instead.  Emits
+  `DeprecationWarning` and will be removed in a future milestone.
+- `LabeledArray.dims` — use `LabeledArray.axes` instead (`[ax.name for ax in
+  la.axes]` for the names).  Emits `DeprecationWarning` and will be removed
+  in a future milestone.
+- Selecting by position through `LabeledArray.sel()` (an integer or a slice)
+  — use `LabeledArray.isel()` instead.  Emits `DeprecationWarning`; once
+  removed, in a future milestone, `sel()` selects by label only.
+
+### Fixed
+
+- `EvaluationResult.labeled()` (deprecated for `expected()`) on an output
+  whose axis comes only from `.broadcast()` returned a value whose shape
+  disagreed with `layout_of()`, and raised; `expected()` reads it at the
+  axis's full length.
+- Selecting a `LabeledArray` with a NumPy integer (e.g. the result of
+  `np.argmax`) failed with an unrelated `zip()` error; `isel()` (and the
+  deprecated positional `sel()`) accept NumPy integers.
+- `numpy_ast` rendered `project_using_quantile` as `np.quantile(q, x, ...)`,
+  computing the quantile of the scalar `q`; it renders `np.quantile(x, q, ...)`.
+- A function result that did not fit the evaluation's layout raised
+  `AssertionError` after the evaluation, and under `python -O` the evaluation
+  completed with the wrong axis length; it raises `InvalidFunctionResult`
+  when the function returns.
+- `AxesInferenceWarning` checked only the outermost node of a formula:
+  `Index("x", graph.exp(a * b))` or `Index("x", (a * b) + 1)` did not warn
+  about the outer product. Every node of the formula is checked, down to the
+  indexes it uses, including an outer product that a reduction removes
+  again (`(a * b).sum(axis=B)`): declare `axes=` on the result to state it.
+  An unsigned `function_call` inside a formula also warns.
+- Pyright rejected frozen scipy distributions as a `Distribution`, e.g. in
+  `Scenario(model, overrides={x: stats.norm(loc=2.0, scale=0.1)})`. The
+  `Distribution` protocol lists `rvs(size=None, random_state=None)`,
+  `cdf(x)`, `mean()` and `std()`, which frozen scipy distributions satisfy.
+- Fixing a categorical in a `Scenario` broke `CrossProductEnsemble` or
+  `sample_across`: a fixed parent of a `ConditionalCategoricalIndex` raised
+  `KeyError`, `draw_batch` raised `KeyError` for a fixed parent of a
+  `ConditionalDistributionIndex`, and `sample_across` did not find fixed
+  categoricals. The ensemble enumerates them, and a parent it can neither
+  enumerate nor sample (a parameter axis) raises `ValueError` naming it.
+- `DistributionEnsemble` (including its iteration interface) and
+  `PartitionedEnsemble` sampled a `CategoricalIndex` from the model's
+  probabilities, ignoring the scenario's `dict` and `list` overrides; they
+  sample from the scenario's.
+- Merging two declarations of an axis typed with a `SetType` subclass, one
+  without a length and one with, raised a bare `AssertionError`, and a
+  `SequenceType` or `SpaceType` subclass lost its added state; declarations
+  unify field by field (see *Axis types* under Added).
+- An index or array node whose `axes=` listed an axis twice
+  (`Index("m", np.ones((4, 4)), axes=(NODE, NODE))`) was accepted, and its
+  evaluation failed with an unrelated NumPy error. It raises `ValueError`
+  at construction, naming the axis and pointing to `replace_axis`
+  (`axes.validate_distinct_axes`).
+
 ## [0.12.0] - 2026-09-23
 
 ### Added
@@ -1363,6 +1776,7 @@ All new axis reduction operators have corresponding convenience methods on `Gene
 
 ## [0.5.0] - 2025-07-14
 
+[0.13.0]: https://github.com/fbk-most/civic-digital-twins/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/fbk-most/civic-digital-twins/compare/v0.11.1...v0.12.0
 [0.11.1]: https://github.com/fbk-most/civic-digital-twins/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/fbk-most/civic-digital-twins/compare/v0.10.0...v0.11.0

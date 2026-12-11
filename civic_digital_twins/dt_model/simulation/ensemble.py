@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
@@ -359,7 +360,11 @@ class PartitionedEnsemble:
     ------
     ValueError
         If any abstract index is not covered by any spec and no *default_axis*
-        is provided, or if any spec index is not abstract in *model*.
+        is provided, if any spec index is not abstract in *model*, or if the
+        scenario fixes a :class:`~model.index.ConditionalCategoricalIndex`
+        whose parent this ensemble samples: the ensemble samples each index
+        independently and cannot condition the parent on the fixed value
+        (:class:`CrossProductEnsemble` can).
     """
 
     def __init__(
@@ -400,6 +405,7 @@ class PartitionedEnsemble:
                 f"{type(self).__name__} requires all abstract indexes to be Distribution-backed "
                 f"or CategoricalIndex; unsupported indexes: {names}"
             )
+        _reject_sampled_evidence(type(self).__name__, scenario, abstract)
 
         # Handle unassigned indexes
         unassigned = [idx for idx in abstract if idx not in assigned]
@@ -459,7 +465,7 @@ class PartitionedEnsemble:
                 # Sample Sj values for this index.
                 idx_shape = idx.shape if isinstance(idx, DistributionIndex) else ()
                 if isinstance(idx, CategoricalIndex):
-                    samples = idx.sample(self._rng, size=Sj)  # shape (Sj,)
+                    samples = _sample_categorical(self._scenario, idx, self._rng, Sj)  # shape (Sj,)
                 else:
                     dist = self._scenario.effective_distribution(idx)
                     if dist is None:  # pragma: no cover — guarded by __init__ validation
@@ -522,7 +528,7 @@ class PartitionedEnsemble:
         new_assignments: dict[GenericIndex, np.ndarray] = {}
         for idx in spec.indexes:
             if isinstance(idx, CategoricalIndex):
-                new_assignments[idx] = idx.sample(rng, size=size)  # shape (size,)
+                new_assignments[idx] = _sample_categorical(self._scenario, idx, rng, size)  # shape (size,)
             else:
                 dist = self._scenario.effective_distribution(idx)
                 if dist is None:  # pragma: no cover — guarded by __init__ validation
@@ -567,7 +573,12 @@ class DistributionEnsemble:
         The scenario whose abstract indexes are sampled.  Every abstract index
         must be either :class:`~model.index.Distribution`-backed or a
         :class:`~model.index.CategoricalIndex`; a :class:`ValueError` is
-        raised at construction time otherwise.
+        raised at construction time otherwise.  A :class:`ValueError` is
+        also raised if the scenario fixes a
+        :class:`~model.index.ConditionalCategoricalIndex` whose parent this
+        ensemble samples: the ensemble samples each index independently and
+        cannot condition the parent on the fixed value
+        (:class:`CrossProductEnsemble` can).
     size:
         Number of scenarios (samples).
     rng:
@@ -648,6 +659,7 @@ class DistributionEnsemble:
                 f"DistributionEnsemble requires all abstract indexes to be Distribution-backed "
                 f"or CategoricalIndex; unsupported indexes: {names}"
             )
+        _reject_sampled_evidence(type(self).__name__, scenario, [idx for idx in abstract if idx not in self._exclude])
 
     # ------------------------------------------------------------------
     # AxisEnsemble protocol
@@ -696,8 +708,7 @@ class DistributionEnsemble:
         result: dict[GenericIndex, np.ndarray] = {}
         for idx in abstract:
             if isinstance(idx, CategoricalIndex):
-                raw_keys = idx.sample(self._rng, size=self._size)  # shape (S,)
-                result[idx] = raw_keys  # shape (S,)
+                result[idx] = _sample_categorical(self._scenario, idx, self._rng, self._size)  # shape (S,)
             else:
                 dist = self._scenario.effective_distribution(idx)
                 assert dist is not None
@@ -789,7 +800,8 @@ class DistributionEnsemble:
         if n_branch == 0:
             return out
         if is_categorical:
-            out[positions] = idx.sample(self._rng, size=n_branch)
+            assert isinstance(idx, CategoricalIndex)
+            out[positions] = _sample_categorical(self._scenario, idx, self._rng, n_branch)
         else:
             dist = self._scenario.effective_distribution(idx)
             assert dist is not None
@@ -892,7 +904,7 @@ class DistributionEnsemble:
         samples: dict[GenericIndex, np.ndarray] = {}
         for idx in abstract:
             if isinstance(idx, CategoricalIndex):
-                raw_keys = idx.sample(self._rng, size=self._size)
+                raw_keys = _sample_categorical(self._scenario, idx, self._rng, self._size)
                 samples[idx] = raw_keys.reshape(self._size, 1)
             else:
                 dist = self._scenario.effective_distribution(idx)
@@ -909,9 +921,56 @@ class DistributionEnsemble:
             yield weight, assignments
 
 
+def _reject_sampled_evidence(name: str, scenario: Scenario, sampled: list[GenericIndex]) -> None:
+    """Raise if a categorical fixed by *scenario* depends on an index in *sampled*.
+
+    Fixing a categorical is evidence that conditions its parents
+    (:class:`~simulation.scenario.Scenario`). An ensemble that samples each
+    index independently cannot condition a parent it samples.
+    """
+    sampled_ids = {id(idx) for idx in sampled}
+    for idx, val in scenario.overrides.items():
+        if isinstance(idx, ConditionalCategoricalIndex) and isinstance(val, str):
+            for p in idx.parents:
+                if id(p) in sampled_ids:
+                    raise ValueError(
+                        f"{name}: {idx.name!r} is fixed to {val!r} and depends on {p.name!r}, which this "
+                        f"ensemble samples independently, so it cannot condition {p.name!r} on that value. "
+                        f"Use CrossProductEnsemble, or make {p.name!r} a parameter axis."
+                    )
+
+
+def _sample_categorical(
+    scenario: Scenario, idx: CategoricalIndex, rng: np.random.Generator | None, size: int
+) -> np.ndarray:
+    """Draw *size* outcomes of *idx* from its probabilities under *scenario* (its overrides included)."""
+    outcomes = scenario._outcomes_for(idx)
+    keys = list(outcomes)
+    total = sum(outcomes.values())
+    probs = [p / total for p in outcomes.values()]
+    gen = rng if rng is not None else np.random
+    return np.asarray(gen.choice(keys, size=size, p=probs), dtype=object)
+
+
 # ---------------------------------------------------------------------------
 # CrossProductEnsemble — helpers
 # ---------------------------------------------------------------------------
+
+
+class CategoricalSamplingWarning(UserWarning):
+    """Warns that :class:`CrossProductEnsemble` samples a categorical instead of enumerating it.
+
+    Emitted once per categorical whose support is larger than the ensemble's
+    ``max_categorical_size``. Its branch weights are then Monte Carlo
+    estimates that depend on the seed, not exact probabilities. Filter it
+    like any warning category::
+
+        import warnings
+
+        from civic_digital_twins.dt_model import CategoricalSamplingWarning
+
+        warnings.filterwarnings("ignore", category=CategoricalSamplingWarning)
+    """
 
 
 def _topo_sort_categoricals(
@@ -967,24 +1026,43 @@ def _topo_sort_dists(
 def _cat_samples(
     values: list[str],
     probs: list[float],
-    max_categorical_size: int,
+    max_categorical_size: int | None,
     rng: np.random.Generator | None,
 ) -> list[tuple[float, str]]:
-    """Return ``(weight, value)`` pairs for one categorical iteration.
+    """Return ``(weight, value)`` pairs for one categorical under one combination of its parents.
 
-    Enumerates when ``max_categorical_size >= len(values)``; Monte-Carlo samples
-    otherwise.  Probabilities are renormalised over *values* (handles subsets).
+    *probs* are the probabilities of *values* under the scenario, not
+    renormalised (``Scenario._outcomes_for``): their
+    sum is the probability, given the parents, of the scenario's evidence on
+    this categorical (1 without evidence). The weights keep that factor, so
+    that normalising the weights of all combinations conditions the parents
+    on the evidence.
+
+    Enumerates when *max_categorical_size* is ``None`` or at least
+    ``len(values)``: each value with its probability. Otherwise draws
+    *max_categorical_size* outcomes with replacement from the renormalised
+    probabilities, each of weight ``sum(probs) / max_categorical_size``: an
+    outcome drawn ``k`` times has total weight ``k / max_categorical_size``
+    times the evidence's probability, an estimate of its probability.
     """
     total = sum(probs)
-    norm_probs = [p / total for p in probs]
-    if max_categorical_size < len(values):
+    if max_categorical_size is not None and max_categorical_size < len(values):
         arr = np.array(values, dtype=object)
+        norm_probs = [p / total for p in probs]
         if rng is not None:
             choices = rng.choice(arr, size=max_categorical_size, p=norm_probs)
         else:
             choices = np.random.choice(arr, size=max_categorical_size, p=norm_probs)
-        return [(1.0 / max_categorical_size, str(c)) for c in choices]
-    return [(p / total, v) for p, v in zip(probs, values)]
+        return [(total / max_categorical_size, str(c)) for c in choices]
+    return list(zip(probs, values))
+
+
+def _unavailable_parent(index: GenericIndex, parent: GenericIndex) -> ValueError:
+    """Return the error for a parent that the ensemble neither enumerates nor samples."""
+    return ValueError(
+        f"CrossProductEnsemble: {index.name!r} depends on {parent.name!r}, which the ensemble neither "
+        f"enumerates nor samples: it is a parameter axis of the scenario, or not part of its model."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1023,6 +1101,18 @@ class CrossProductEnsemble:
         scenario = Scenario(model, overrides={cv_weather: ["good", "unsettled"]})
         ensemble = CrossProductEnsemble(scenario)
 
+    **Evidence** — ``str`` and ``list`` overrides are evidence: each
+    combination is weighted by the probability of the allowed outcomes given
+    its parents, and the weights are normalised, so the parents are
+    conditioned on the evidence by Bayes' rule (see
+    :class:`~simulation.scenario.Scenario`). A categorical fixed to one
+    outcome is enumerated with that outcome alone. If one of its parents is
+    a parameter axis of the scenario, it keeps its value instead: within a
+    parameter slice its probability is the same for every combination. If
+    it also depends on a categorical the ensemble enumerates, a
+    :class:`ValueError` is raised, since conditioning that categorical would
+    need different weights for each parameter value.
+
     **Sampling budget for distribution-backed indexes** — when a model retains
     distribution-backed indexes in the ensemble (i.e. they are not declared as
     a :attr:`~simulation.scenario.Scenario.parameter_axes`), each categorical
@@ -1044,9 +1134,20 @@ class CrossProductEnsemble:
     scenario:
         Scenario whose abstract indexes are enumerated / sampled.
     max_categorical_size:
-        Maximum number of samples per categorical axis.  When the support (or
-        restricted subset) is larger than this threshold, the axis is Monte-Carlo
-        sampled *max_categorical_size* times.
+        The number of outcomes a categorical may have and still be
+        enumerated. ``None`` (the default) sets no limit: every outcome of
+        every categorical is enumerated, so branch weights are exact
+        probabilities. With an integer ``n`` (at least 1), a categorical
+        whose support (or restricted subset) has more than ``n`` outcomes is
+        sampled instead, ``n`` draws with replacement of weight ``1 / n``
+        each (times the probability of the scenario's evidence on it, before
+        the weights are normalised), and a
+        :class:`CategoricalSamplingWarning` names it; sampled
+        branch weights are estimates that depend on *rng*. The limit applies
+        to each categorical separately, not to the ensemble's size: the
+        others are still enumerated, and a conditional categorical gets its
+        ``n`` draws under each outcome of its parents. With ``n = 3``, a
+        2-outcome season and a 5-outcome weather give 2 × 3 = 6 combinations.
     n_samples_per_combo:
         Number of independent distribution samples to draw for each categorical
         combination.  Total ensemble size is
@@ -1062,12 +1163,16 @@ class CrossProductEnsemble:
     def __init__(
         self,
         scenario: Scenario,
-        max_categorical_size: int = 20,
+        max_categorical_size: int | None = None,
         n_samples_per_combo: int = 1,
         rng: np.random.Generator | None = None,
     ) -> None:
         if not isinstance(scenario, Scenario):
             raise TypeError(f"{type(self).__name__} expects a Scenario, got {type(scenario).__name__}")
+        if max_categorical_size is not None and max_categorical_size < 1:
+            raise ValueError(
+                f"max_categorical_size must be None (enumerate every outcome) or >= 1; got {max_categorical_size}."
+            )
         if n_samples_per_combo < 1:
             raise ValueError(f"n_samples_per_combo must be >= 1; got {n_samples_per_combo}.")
 
@@ -1086,8 +1191,52 @@ class CrossProductEnsemble:
                 dists_unordered.append(idx)
             # else: plain placeholder Index — skip silently
 
-        self._categoricals = _topo_sort_categoricals(cats_unordered)
+        # A categorical fixed to one outcome (a str override) is evidence: it is
+        # enumerated with that outcome alone, weighted by its probability given
+        # its parents, so that the parents are conditioned on it. One with a
+        # parameter-axis parent keeps its value instead: within a parameter
+        # slice its probability is the same for every combination, so
+        # conditioning on it changes nothing.
+        parameter_ids = {id(idx) for idx in scenario.parameter_axes}
+        fixed: dict[int, str] = {}
+        for idx, val in scenario.overrides.items():
+            if (
+                isinstance(idx, CategoricalIndex | ConditionalCategoricalIndex)
+                and isinstance(val, str)
+                and id(idx) not in parameter_ids
+            ):
+                fixed[id(idx)] = val
+                cats_unordered.append(idx)
+
+        self._categoricals: list[CategoricalIndex | ConditionalCategoricalIndex] = []
+        self._fixed_values: dict[int, str] = {}
+        enumerated: set[int] = set()
+        for cat in _topo_sort_categoricals(cats_unordered):
+            parents = cat.parents if isinstance(cat, ConditionalCategoricalIndex) else []
+            axis_parent = next((p for p in parents if id(p) in parameter_ids), None)
+            if id(cat) in fixed and axis_parent is not None:
+                varying = next((p for p in parents if id(p) in enumerated and id(p) not in fixed), None)
+                if varying is not None:
+                    raise ValueError(
+                        f"CrossProductEnsemble: {cat.name!r} is fixed to {fixed[id(cat)]!r} and depends both on "
+                        f"the parameter axis {axis_parent.name!r} and on {varying.name!r}, which the ensemble "
+                        f"enumerates; conditioning {varying.name!r} on it would need different weights for each "
+                        f"value of {axis_parent.name!r}."
+                    )
+                self._fixed_values[id(cat)] = fixed[id(cat)]
+                continue
+            for p in parents:
+                if id(p) not in enumerated and id(p) not in self._fixed_values:
+                    raise _unavailable_parent(cat, p)
+            enumerated.add(id(cat))
+            self._categoricals.append(cat)
         self._distributions = _topo_sort_dists(dists_unordered)
+        sampled = {id(d) for d in self._distributions}
+        for dist in self._distributions:
+            if isinstance(dist, ConditionalDistributionIndex):
+                for p in dist.parents:
+                    if id(p) not in enumerated and id(p) not in sampled and id(p) not in self._fixed_values:
+                        raise _unavailable_parent(dist, p)
         self._max_categorical_size = max_categorical_size
         self._scenario = scenario
         self._rng = rng
@@ -1099,7 +1248,6 @@ class CrossProductEnsemble:
             self._combo_cats,
             self._combo_weights,
         ) = self._compute_assignments(n_samples_per_combo, rng)
-        self._n_combos: int = self._combo_weights.size
 
         self._axis = Axis("_cross_product", ENSEMBLE)
 
@@ -1115,6 +1263,12 @@ class CrossProductEnsemble:
         np.ndarray,
     ]:
         """Compute categorical/distribution assignments, weights, and total size.
+
+        Categoricals are enumerated parents first. Each combination's weight is
+        the product of its outcomes' probabilities under the scenario, not
+        renormalised (``Scenario._outcomes_for``);
+        normalising all combinations' weights at the end conditions the joint
+        distribution on the scenario's evidence.
 
         Parameters
         ----------
@@ -1133,164 +1287,108 @@ class CrossProductEnsemble:
         """
         scenario = self._scenario
         max_categorical_size = self._max_categorical_size
-        categoricals = self._categoricals
-        distributions = self._distributions
 
         # Build cross-product of categorical values.
         # Each entry: (joint_weight, {id(cat): value_str}) — id keys avoid
         # GenericIndex.__eq__ returning a graph node.
         combos: list[tuple[float, dict[int, str]]] = [(1.0, {})]
 
-        for cat in categoricals:
+        for cat in self._categoricals:
+            n_values = 0
             new_combos: list[tuple[float, dict[int, str]]] = []
             for w, assignments in combos:
                 if isinstance(cat, ConditionalCategoricalIndex):
-                    parent_values = {p.name: assignments[id(p)] for p in cat.parents}
-                    outcomes = cat.outcomes_for(**parent_values)
-                    values = cat.support
+                    parent_values = {
+                        p.name: self._fixed_values[id(p)] if id(p) in self._fixed_values else assignments[id(p)]
+                        for p in cat.parents
+                    }
+                    outcomes = scenario._outcomes_for(cat, **parent_values)
                 else:
-                    outcomes = scenario.effective_outcomes(cat) or cat.outcomes
-                    values = list(outcomes.keys())
-                probs = [outcomes[v] for v in values]
-                for sub_w, val in _cat_samples(values, probs, max_categorical_size, rng):
+                    outcomes = scenario._outcomes_for(cat)
+                n_values = len(outcomes)
+                for sub_w, val in _cat_samples(list(outcomes), list(outcomes.values()), max_categorical_size, rng):
                     new_combos.append((w * sub_w, {**assignments, id(cat): val}))
             combos = new_combos
+            if max_categorical_size is not None and n_values > max_categorical_size:
+                warnings.warn(
+                    f"CrossProductEnsemble: categorical {cat.name!r} has {n_values} outcomes, more than "
+                    f"max_categorical_size={max_categorical_size}; it is sampled ({max_categorical_size} draws "
+                    f"with replacement) instead of enumerated, so its branch weights are estimates that depend "
+                    f"on the seed. Pass max_categorical_size=None to enumerate every outcome.",
+                    CategoricalSamplingWarning,
+                    stacklevel=3,
+                )
 
         S = len(combos)
-        S_total = S * n_samples_per_combo
         combo_weights = np.array([w for (w, _) in combos])
-        combo_weights /= combo_weights.sum()  # normalise against FP drift
-        # Each combo is replicated n_samples_per_combo times; its weight is
-        # split equally across all replicates so the total still sums to 1.0.
-        weights = np.repeat(combo_weights, n_samples_per_combo) / n_samples_per_combo
+        combo_weights /= combo_weights.sum()  # conditions on the evidence; also absorbs FP drift
 
-        # Build categorical assignment arrays (each value repeated n_samples_per_combo times).
-        # Also keep the per-combo (non-repeated) arrays so draw_batch can reuse them.
-        result_assignments: dict[GenericIndex, np.ndarray] = {}
-        combo_cats: dict[GenericIndex, np.ndarray] = {}
-        for cat in categoricals:
-            cat_arr = np.array([combo[1][id(cat)] for combo in combos], dtype=object)
-            combo_cats[cat] = cat_arr
-            result_assignments[cat] = np.repeat(cat_arr, n_samples_per_combo)
+        combo_cats: dict[GenericIndex, np.ndarray] = {
+            cat: np.array([combo[1][id(cat)] for combo in combos], dtype=object) for cat in self._categoricals
+        }
+        assignments_out, weights = self._sample_over_combos(combo_cats, combo_weights, n_samples_per_combo, rng)
+        return assignments_out, weights, S * n_samples_per_combo, combo_cats, combo_weights
 
-        # Sample distribution-backed indexes (topo order — parents before children).
-        for idx in distributions:
-            if isinstance(idx, ConditionalDistributionIndex):
-                samples = np.empty(S_total)
-                for i, (_, id_keyed_cats) in enumerate(combos):
-                    # Separate categorical parents (fixed for all replicates of this combo)
-                    # from distribution parents (vary per replicate).
-                    cat_parent_vals: dict[str, Any] = {}
-                    dist_parents: list[Any] = []
-                    for p in idx.parents:
-                        if isinstance(p, CategoricalIndex | ConditionalCategoricalIndex):
-                            if id(p) in id_keyed_cats:
-                                cat_parent_vals[p.name] = id_keyed_cats[id(p)]
-                            else:
-                                # Parent is pinned in the scenario (not abstract) — use its concrete value.
-                                cat_parent_vals[p.name] = self._scenario.overrides[p]
-                        else:
-                            dist_parents.append(p)
-                    if not dist_parents:
-                        # All parents are categorical → same distribution for every replicate;
-                        # draw all n_samples_per_combo values in one vectorised call.
-                        d = idx.distribution_for(**cat_parent_vals)
-                        start = i * n_samples_per_combo
-                        raws = (
-                            d.rvs(size=n_samples_per_combo, random_state=rng)
-                            if rng is not None
-                            else d.rvs(size=n_samples_per_combo)
-                        )
-                        samples[start : start + n_samples_per_combo] = np.asarray(raws).ravel()
-                    else:
-                        # At least one distribution parent → distribution differs per replicate.
-                        for r in range(n_samples_per_combo):
-                            full_idx = i * n_samples_per_combo + r
-                            parent_vals: dict[str, Any] = dict(cat_parent_vals)
-                            for p in dist_parents:
-                                parent_vals[p.name] = float(result_assignments[p][full_idx])
-                            d = idx.distribution_for(**parent_vals)
-                            samples[full_idx] = float(d.rvs(random_state=rng) if rng is not None else d.rvs())
-                result_assignments[idx] = samples
-            else:
-                dist = scenario.effective_distribution(idx)
-                assert dist is not None
-                assert isinstance(idx, DistributionIndex)
-                full_size = (S_total, *idx.shape) if idx.shape else S_total
-                if rng is not None:
-                    result_assignments[idx] = np.asarray(dist.rvs(size=full_size, random_state=rng))
-                else:
-                    result_assignments[idx] = np.asarray(dist.rvs(size=full_size))
-
-        return result_assignments, weights, S_total, combo_cats, combo_weights
-
-    def _draw_from_combos(
+    def _sample_over_combos(
         self,
+        combo_cats: dict[GenericIndex, np.ndarray],
+        combo_weights: np.ndarray,
         n_samples_per_combo: int,
-        rng: np.random.Generator,
+        rng: np.random.Generator | None,
     ) -> tuple[dict[GenericIndex, np.ndarray], np.ndarray]:
-        """Re-sample distributions over the categorical combos fixed at construction.
+        """Replicate the categorical combinations and sample the distribution-backed indexes over them.
 
-        The categorical assignments from ``__init__`` are reused unchanged; only
-        distribution-backed indexes are drawn fresh using *rng*.  This is the
-        method called by :meth:`draw_batch` so that the categorical structure is
-        stable across all batches drawn from the same recipe.
-
-        Parameters
-        ----------
-        n_samples_per_combo:
-            Number of Monte Carlo samples per categorical combination.
-        rng:
-            Random generator for distribution sampling (may be ``None``).
+        Used at construction and by :meth:`draw_batch`, which reuses the
+        combinations fixed at construction. Each combination is replicated
+        *n_samples_per_combo* times, its weight split equally among the
+        replicates. Distributions are sampled parents first; a categorical
+        parent's value is the combination's, a distribution parent's the
+        replicate's sample.
 
         Returns
         -------
         (assignments, weights)
         """
-        S = self._n_combos
+        S = combo_weights.size
         S_total = S * n_samples_per_combo
-        weights = np.repeat(self._combo_weights, n_samples_per_combo) / n_samples_per_combo
+        weights = np.repeat(combo_weights, n_samples_per_combo) / n_samples_per_combo
 
-        result_assignments: dict[GenericIndex, np.ndarray] = {}
-
-        # Categorical: reuse the per-combo arrays stored at construction.
-        for cat in self._categoricals:
-            result_assignments[cat] = np.repeat(self._combo_cats[cat], n_samples_per_combo)
-
-        # Distributions: re-sample with caller's rng (topo order — parents before children).
+        result: dict[GenericIndex, np.ndarray] = {
+            cat: np.repeat(combo_cats[cat], n_samples_per_combo) for cat in self._categoricals
+        }
         for idx in self._distributions:
             if isinstance(idx, ConditionalDistributionIndex):
+                cat_parents = [p for p in idx.parents if isinstance(p, CategoricalIndex | ConditionalCategoricalIndex)]
+                dist_parents = [
+                    p for p in idx.parents if not isinstance(p, CategoricalIndex | ConditionalCategoricalIndex)
+                ]
                 samples = np.empty(S_total)
                 for i in range(S):
-                    cat_parent_vals: dict[str, Any] = {}
-                    dist_parents: list[Any] = []
-                    for p in idx.parents:
-                        if isinstance(p, CategoricalIndex | ConditionalCategoricalIndex):
-                            cat_parent_vals[p.name] = self._combo_cats[p][i]
-                        else:
-                            dist_parents.append(p)
+                    cat_parent_vals: dict[str, Any] = {
+                        p.name: self._fixed_values[id(p)] if id(p) in self._fixed_values else combo_cats[p][i]
+                        for p in cat_parents
+                    }
+                    start = i * n_samples_per_combo
                     if not dist_parents:
+                        # Same distribution for every replicate: one vectorised draw.
                         d = idx.distribution_for(**cat_parent_vals)
-                        start = i * n_samples_per_combo
                         raws = d.rvs(size=n_samples_per_combo, random_state=rng)
                         samples[start : start + n_samples_per_combo] = np.asarray(raws).ravel()
                     else:
-                        for r in range(n_samples_per_combo):
-                            full_idx = i * n_samples_per_combo + r
-                            parent_vals: dict[str, Any] = dict(cat_parent_vals)
+                        for full_idx in range(start, start + n_samples_per_combo):
+                            parent_vals = dict(cat_parent_vals)
                             for p in dist_parents:
-                                parent_vals[p.name] = float(result_assignments[p][full_idx])
+                                parent_vals[p.name] = float(result[p][full_idx])
                             d = idx.distribution_for(**parent_vals)
                             samples[full_idx] = float(d.rvs(random_state=rng))
-                result_assignments[idx] = samples
+                result[idx] = samples
             else:
                 dist = self._scenario.effective_distribution(idx)
                 assert dist is not None
                 assert isinstance(idx, DistributionIndex)
                 full_size = (S_total, *idx.shape) if idx.shape else S_total
-                result_assignments[idx] = np.asarray(dist.rvs(size=full_size, random_state=rng))
-
-        return result_assignments, weights
+                result[idx] = np.asarray(dist.rvs(size=full_size, random_state=rng))
+        return result, weights
 
     @property
     def ensemble_axes(self) -> tuple[Axis, ...]:
@@ -1336,7 +1434,7 @@ class CrossProductEnsemble:
         """
         if axis is not None:
             raise ValueError(f"CrossProductEnsemble has a single ENSEMBLE axis; axis= must be None, got {axis!r}.")
-        assignments, weights = self._draw_from_combos(size, rng)
+        assignments, weights = self._sample_over_combos(self._combo_cats, self._combo_weights, size, rng)
         return FrozenEnsemble(
             (self._axis,),
             (weights,),

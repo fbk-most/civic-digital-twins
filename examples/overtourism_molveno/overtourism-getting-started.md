@@ -209,9 +209,11 @@ subset of its support and renormalises the probabilities.  Presence-variable
 indexes declared as ``parameter_axes`` on the :class:`~dt_model.Scenario`
 are automatically excluded from the ensemble cross-product and swept over
 the grid in step 6 instead.
-`max_categorical_size` controls random sampling when a categorical's support
-exceeds the size threshold; for the small finite CVs above every value is
-enumerated and `max_categorical_size` is unused.
+By default every categorical is enumerated, whatever its number of
+outcomes. `max_categorical_size=n` samples instead (`n` draws) each
+categorical with more than `n` outcomes, emitting a
+`CategoricalSamplingWarning` for it; the small CVs above stay below the
+limit passed here, so every value is enumerated.
 
 ## 6 — Grid evaluation
 

@@ -5,7 +5,7 @@
 |              | Document data                                  |
 |--------------| ---------------------------------------------- |
 | Author       | [@pistore](https://github.com/pistore)         |
-| Last-Updated | 2026-07-24                                     |
+| Last-Updated | 2026-12-08                                     |
 | Status       | Draft                                          |
 | Approved-By  | N/A                                            |
 
@@ -116,7 +116,7 @@ result = Evaluation(scenario).evaluate(ensemble=ensemble)
 ```
 
 `result` is an `EvaluationResult`.  Use `result[idx]` for the raw array
-(shape `(S,)` here — `S` ENSEMBLE samples) and `result.expected_value(idx)`
+(shape `(S,)` here — `S` ENSEMBLE samples) and `result.expected(idx).values`
 for the weighted expectation:
 
 ```python
@@ -124,7 +124,7 @@ for the weighted expectation:
 co2_samples = result[co2]          # np.ndarray, shape (1000,)
 
 # Expected (mean) CO2
-co2_mean = result.expected_value(co2) # scalar
+co2_mean = result.expected(co2).values # scalar
 print(f"Expected CO2: {co2_mean:.1f} kg")
 ```
 
@@ -133,12 +133,17 @@ print(f"Expected CO2: {co2_mean:.1f} kg")
 For time-indexed quantities use `TimeseriesIndex`.  If a computation
 cannot be expressed as a graph formula (e.g. an iterative solver), wrap
 it in a `function_call` node and bind the implementation to the numpy
-backend using `NumpyBackend.adapt()` at evaluation time.
+backend using `NumpyBackend.adapt()` at evaluation time.  `input_axes` and
+`output_axes` declare the axes the function works on: each argument
+arrives with those axes last, in the declared order, whatever other axes
+the model has, so the function addresses them from the end (`-1` below is
+time).
 
 ```python
 import numpy as np
 
 from civic_digital_twins.dt_model import Model, NumpyBackend, TimeseriesIndex, define, graph, inputs, outputs
+from civic_digital_twins.dt_model.axes import TIME_AXIS
 
 @define("TS Model")
 class TsModel(Model):
@@ -168,7 +173,9 @@ ts_model = TsModel(inputs=TsModel.Inputs())
 result = Evaluation(Scenario(ts_model)).evaluate(
     functions={
         "smooth": NumpyBackend.adapt(
-            lambda ts: np.convolve(ts, np.ones(3) / 3, mode="same")
+            lambda ts: np.apply_along_axis(np.convolve, -1, ts, np.ones(3) / 3, mode="same"),
+            input_axes=((TIME_AXIS,),),
+            output_axes=(TIME_AXIS,),
         )
     },
 )
@@ -189,9 +196,9 @@ details.
 ## 5 — Model modularity
 
 For larger models, split the computation into sub-models using `@define`/`compute()`.
-Each sub-model declares its `Inputs` and `Outputs`; the root (composite) model wires
-them by passing outputs of one sub-model into the constructor of the next, using
-`legacy=True` to opt out of the `@define` constraint.
+Each sub-model declares its `Inputs` and `Outputs`; the root (composite) model is
+itself a `@define` model whose `compute()` builds the sub-models and wires them,
+passing the outputs of one sub-model as the inputs of the next.
 
 See [docs/design/dd-cdt-modularity.md](design/dd-cdt-modularity.md)
 for the full concept guide, including `ModelVariant`, decomposition

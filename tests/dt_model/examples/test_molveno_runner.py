@@ -13,6 +13,9 @@ from overtourism_molveno.molveno_model import MolvenoEvaluator, MolvenoModel, Mo
 from civic_digital_twins.dt_model import Scenario
 from civic_digital_twins.dt_model.simulation.runner import EvaluationConfig, IncrementalRun, ModelRunHandle
 
+# Small ensembles sample the larger context categoricals (e.g. the 7 weekdays) on purpose.
+pytestmark = pytest.mark.filterwarnings("ignore::civic_digital_twins.dt_model.CategoricalSamplingWarning")
+
 # ---------------------------------------------------------------------------
 # Small grid so tests stay fast.
 # ---------------------------------------------------------------------------

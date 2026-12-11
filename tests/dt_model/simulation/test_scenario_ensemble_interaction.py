@@ -103,7 +103,7 @@ def test_abstract_no_override():
 
 
 def test_abstract_no_override_shaped():
-    """A shaped DistributionIndex flows through DistributionEnsemble → Evaluation → expected_value.
+    """A shaped DistributionIndex flows through DistributionEnsemble → Evaluation → expected.
 
     Regression coverage for issue #247: DistributionEnsemble.assignments() must
     request size=(S, *idx.shape) rather than a flat size=S, so the ensemble
@@ -118,7 +118,7 @@ def test_abstract_no_override_shaped():
     ens = DistributionEnsemble(scenario, size=100, rng=np.random.default_rng(42))
     ev = Evaluation(scenario).evaluate(ensemble=ens)
 
-    marginalised = ev.expected_value(result)
+    marginalised = ev.expected(result).values
     assert marginalised.shape == (3,)
     assert np.all((marginalised >= 0.0) & (marginalised <= 1.0))
 
@@ -159,7 +159,7 @@ def test_abstract_overridden_with_different_distribution():
     model = _make_model(x, result)
 
     override_dist = stats.norm(100, 0.001)
-    scenario = Scenario(model, overrides={x: override_dist})  # type: ignore[arg-type]
+    scenario = Scenario(model, overrides={x: override_dist})
 
     # x must still be abstract (but with the override distribution).
     assert any(idx is x for idx in scenario.abstract_indexes())
@@ -186,7 +186,7 @@ def test_scalar_index_rejects_distribution_override():
     x = Index("x", 5.0)
     model = _make_model(x)
     with pytest.raises(TypeError, match="distribution"):
-        Scenario(model, overrides={x: stats.norm(50, 1)})  # type: ignore[arg-type]
+        Scenario(model, overrides={x: stats.norm(50, 1)})
 
 
 def test_distribution_index_rejects_scalar_override():
@@ -194,7 +194,7 @@ def test_distribution_index_rejects_scalar_override():
     x = DistributionIndex("x", stats.norm, {"loc": 0, "scale": 1})
     model = _make_model(x)
     with pytest.raises(TypeError, match="distribution-backed"):
-        Scenario(model, overrides={x: 7.0})  # type: ignore[dict-item]
+        Scenario(model, overrides={x: 7.0})
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +206,7 @@ def test_categorical_concrete_pin():
     """CategoricalIndex overridden with a valid str becomes concrete."""
     mode = CategoricalIndex("mode", {"electric": 0.6, "diesel": 0.4})
     model = _make_model(mode)
-    scenario = Scenario(model, overrides={mode: "electric"})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={mode: "electric"})
 
     # Use identity comparison: GenericIndex.__eq__ returns a graph node, not bool.
     assert not any(idx is mode for idx in scenario.abstract_indexes())
@@ -216,7 +216,7 @@ def test_categorical_dict_override_full_support():
     """CategoricalIndex overridden with a full-support dict stays abstract with new weights."""
     mode = CategoricalIndex("mode", {"electric": 0.6, "diesel": 0.4})
     model = _make_model(mode)
-    scenario = Scenario(model, overrides={mode: {"electric": 0.9, "diesel": 0.1}})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={mode: {"electric": 0.9, "diesel": 0.1}})
 
     assert any(idx is mode for idx in scenario.abstract_indexes())
     assert scenario.effective_outcomes(mode) == {"electric": 0.9, "diesel": 0.1}
@@ -226,7 +226,7 @@ def test_categorical_dict_override_subset():
     """CategoricalIndex overridden with a strict subset of the support restricts the domain."""
     mode = CategoricalIndex("mode", {"electric": 0.5, "diesel": 0.3, "hybrid": 0.2})
     model = _make_model(mode)
-    scenario = Scenario(model, overrides={mode: {"electric": 0.7, "hybrid": 0.3}})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={mode: {"electric": 0.7, "hybrid": 0.3}})
 
     assert any(idx is mode for idx in scenario.abstract_indexes())
     assert scenario.effective_outcomes(mode) == {"electric": 0.7, "hybrid": 0.3}
@@ -245,7 +245,7 @@ def test_categorical_effective_outcomes_str_pin_singleton():
     """effective_outcomes() returns a degenerate singleton when the index is str-pinned."""
     mode = CategoricalIndex("mode", {"electric": 0.6, "diesel": 0.4})
     model = _make_model(mode)
-    scenario = Scenario(model, overrides={mode: "electric"})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={mode: "electric"})
 
     assert scenario.effective_outcomes(mode) == {"electric": 1.0}
 
@@ -255,7 +255,7 @@ def test_categorical_rejects_extra_keys_dict():
     mode = CategoricalIndex("mode", {"electric": 0.6, "diesel": 0.4})
     model = _make_model(mode)
     with pytest.raises(ValueError, match="outside its support"):
-        Scenario(model, overrides={mode: {"electric": 0.5, "hybrid": 0.5}})  # type: ignore[dict-item]
+        Scenario(model, overrides={mode: {"electric": 0.5, "hybrid": 0.5}})
 
 
 def test_categorical_rejects_out_of_support_str():
@@ -263,7 +263,7 @@ def test_categorical_rejects_out_of_support_str():
     mode = CategoricalIndex("mode", {"electric": 0.6, "diesel": 0.4})
     model = _make_model(mode)
     with pytest.raises(ValueError, match="not in the support"):
-        Scenario(model, overrides={mode: "hybrid"})  # type: ignore[dict-item]
+        Scenario(model, overrides={mode: "hybrid"})
 
 
 def test_categorical_rejects_wrong_type():
@@ -271,7 +271,7 @@ def test_categorical_rejects_wrong_type():
     mode = CategoricalIndex("mode", {"electric": 0.6, "diesel": 0.4})
     model = _make_model(mode)
     with pytest.raises(TypeError, match="str.*dict"):
-        Scenario(model, overrides={mode: 42.0})  # type: ignore[dict-item]
+        Scenario(model, overrides={mode: 42.0})
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +284,7 @@ def test_categorical_list_override_restricts_and_renormalises():
     # Model: good=0.3, unsettled=0.5, bad=0.2
     cat = CategoricalIndex("weather", {"good": 0.3, "unsettled": 0.5, "bad": 0.2})
     model = _make_model(cat)
-    scenario = Scenario(model, overrides={cat: ["good", "unsettled"]})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={cat: ["good", "unsettled"]})
     # Renormalised: total=0.8, good=0.375, unsettled=0.625
     outcomes = scenario.effective_outcomes(cat)
     assert outcomes == pytest.approx({"good": 0.375, "unsettled": 0.625})
@@ -294,7 +294,7 @@ def test_categorical_list_override_stored_as_dict():
     """list[str] override is stored internally as a dict[str, float]."""
     cat = CategoricalIndex("weather", {"good": 0.3, "unsettled": 0.5, "bad": 0.2})
     model = _make_model(cat)
-    scenario = Scenario(model, overrides={cat: ["good", "unsettled"]})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={cat: ["good", "unsettled"]})
     stored = scenario.overrides[cat]
     assert isinstance(stored, dict)
     assert set(stored.keys()) == {"good", "unsettled"}
@@ -304,7 +304,7 @@ def test_categorical_list_override_single_value():
     """list[str] with one element gives weight 1.0 for that element."""
     cat = CategoricalIndex("weather", {"good": 0.3, "unsettled": 0.5, "bad": 0.2})
     model = _make_model(cat)
-    scenario = Scenario(model, overrides={cat: ["bad"]})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={cat: ["bad"]})
     outcomes = scenario.effective_outcomes(cat)
     assert outcomes == pytest.approx({"bad": 1.0})
 
@@ -314,7 +314,7 @@ def test_categorical_list_override_empty_raises():
     cat = CategoricalIndex("weather", {"good": 0.5, "bad": 0.5})
     model = _make_model(cat)
     with pytest.raises(ValueError, match="must not be empty"):
-        Scenario(model, overrides={cat: []})  # type: ignore[dict-item]
+        Scenario(model, overrides={cat: []})
 
 
 def test_categorical_list_override_unknown_outcome_raises():
@@ -322,14 +322,14 @@ def test_categorical_list_override_unknown_outcome_raises():
     cat = CategoricalIndex("weather", {"good": 0.5, "bad": 0.5})
     model = _make_model(cat)
     with pytest.raises(ValueError, match="outside its support"):
-        Scenario(model, overrides={cat: ["good", "unknown"]})  # type: ignore[dict-item]
+        Scenario(model, overrides={cat: ["good", "unknown"]})
 
 
 def test_categorical_list_override_in_cross_product_ensemble():
     """CrossProductEnsemble respects list[str] override from Scenario."""
     cat = CategoricalIndex("weather", {"good": 0.3, "unsettled": 0.5, "bad": 0.2})
     model = _make_model(cat)
-    scenario = Scenario(model, overrides={cat: ["good", "unsettled"]})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={cat: ["good", "unsettled"]})
     ens = CrossProductEnsemble(scenario)
     assert ens.size == 2
     assigned = set(ens.assignments()[cat].tolist())
@@ -349,7 +349,7 @@ def test_conditional_categorical_concrete_pin():
         factory=lambda season: {"good": 0.8, "bad": 0.2} if season == "summer" else {"good": 0.3, "bad": 0.7},
     )
     model = _make_model(season, weather)
-    scenario = Scenario(model, overrides={weather: "good"})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={weather: "good"})
 
     # Use identity comparison: GenericIndex.__eq__ returns a graph node, not bool.
     assert not any(idx is weather for idx in scenario.abstract_indexes())
@@ -372,8 +372,8 @@ def test_conditional_categorical_effective_outcomes_no_override():
     assert scenario.effective_outcomes(weather) is None
 
 
-def test_conditional_categorical_rejects_dict_override():
-    """ConditionalCategoricalIndex does not accept dict overrides (only str)."""
+def test_conditional_categorical_rejects_non_categorical_override():
+    """ConditionalCategoricalIndex accepts str, list[str] and dict[str, float] overrides only."""
     season = CategoricalIndex("season", {"summer": 0.5, "winter": 0.5})
     weather = ConditionalCategoricalIndex(
         "weather",
@@ -382,8 +382,8 @@ def test_conditional_categorical_rejects_dict_override():
         factory=lambda season: {"good": 0.8, "bad": 0.2} if season == "summer" else {"good": 0.3, "bad": 0.7},
     )
     model = _make_model(season, weather)
-    with pytest.raises(TypeError, match="str"):
-        Scenario(model, overrides={weather: {"good": 0.5, "bad": 0.5}})  # type: ignore[dict-item]
+    with pytest.raises(TypeError, match=r"must be a str .*, list\[str\] .* or dict\[str, float\]"):
+        Scenario(model, overrides={weather: 0.5})
 
 
 def test_conditional_distribution_index_rejects_all_overrides():
@@ -400,7 +400,7 @@ def test_conditional_distribution_index_rejects_all_overrides():
     )
     model = _make_model(season, temp)
     with pytest.raises(TypeError, match="not support"):
-        Scenario(model, overrides={temp: scipy_stats.norm(loc=20, scale=2)})  # type: ignore[dict-item]
+        Scenario(model, overrides={temp: scipy_stats.norm(loc=20, scale=2)})
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +413,7 @@ def test_const_index_cannot_be_overridden():
     c = ConstIndex("c", 5.0)
     model = _make_model(c)
     with pytest.raises(TypeError, match="structural constant"):
-        Scenario(model, overrides={c: 10.0})  # type: ignore[dict-item]
+        Scenario(model, overrides={c: 10.0})
 
 
 def test_const_timeseries_index_cannot_be_overridden():
@@ -421,7 +421,7 @@ def test_const_timeseries_index_cannot_be_overridden():
     c = ConstTimeseriesIndex("c", np.array([1.0, 2.0]))
     model = _make_model(c)
     with pytest.raises(TypeError, match="structural constant"):
-        Scenario(model, overrides={c: np.array([3.0, 4.0])})  # type: ignore[dict-item]
+        Scenario(model, overrides={c: np.array([3.0, 4.0])})
 
 
 def test_timeseries_index_override_must_be_1d_ndarray():
@@ -429,7 +429,7 @@ def test_timeseries_index_override_must_be_1d_ndarray():
     ts = TimeseriesIndex("ts", np.array([1.0, 2.0]))
     model = _make_model(ts)
     with pytest.raises(TypeError, match="1-D ndarray"):
-        Scenario(model, overrides={ts: np.array([[1.0, 2.0]])})  # type: ignore[dict-item]
+        Scenario(model, overrides={ts: np.array([[1.0, 2.0]])})
 
 
 def test_timeseries_index_override_must_be_ndarray_not_scalar():
@@ -437,7 +437,7 @@ def test_timeseries_index_override_must_be_ndarray_not_scalar():
     ts = TimeseriesIndex("ts", np.array([1.0, 2.0]))
     model = _make_model(ts)
     with pytest.raises(TypeError, match="1-D ndarray"):
-        Scenario(model, overrides={ts: 3.0})  # type: ignore[dict-item]
+        Scenario(model, overrides={ts: 3.0})
 
 
 def test_timeseries_index_valid_override_accepted():
@@ -456,7 +456,7 @@ def test_categorical_index_override_dict_must_not_be_empty():
     cat = CategoricalIndex("cat", {"a": 0.5, "b": 0.5})
     model = _make_model(cat)
     with pytest.raises(ValueError, match="must not be empty"):
-        Scenario(model, overrides={cat: {}})  # type: ignore[dict-item]
+        Scenario(model, overrides={cat: {}})
 
 
 def test_categorical_index_override_dict_non_positive_prob():
@@ -464,7 +464,7 @@ def test_categorical_index_override_dict_non_positive_prob():
     cat = CategoricalIndex("cat", {"a": 0.5, "b": 0.5})
     model = _make_model(cat)
     with pytest.raises(ValueError, match="strictly positive"):
-        Scenario(model, overrides={cat: {"a": 0.0, "b": 1.0}})  # type: ignore[dict-item]
+        Scenario(model, overrides={cat: {"a": 0.0, "b": 1.0}})
 
 
 def test_categorical_index_override_dict_probs_not_sum_to_one():
@@ -472,7 +472,7 @@ def test_categorical_index_override_dict_probs_not_sum_to_one():
     cat = CategoricalIndex("cat", {"a": 0.5, "b": 0.5})
     model = _make_model(cat)
     with pytest.raises(ValueError, match="sum to 1"):
-        Scenario(model, overrides={cat: {"a": 0.4, "b": 0.4}})  # type: ignore[dict-item]
+        Scenario(model, overrides={cat: {"a": 0.4, "b": 0.4}})
 
 
 def test_conditional_categorical_override_key_not_in_support():
@@ -494,7 +494,7 @@ def test_scalar_index_override_must_be_scalar():
     x = Index("x", 1.0)
     model = _make_model(x)
     with pytest.raises(TypeError, match="scalar"):
-        Scenario(model, overrides={x: np.array([1.0, 2.0])})  # type: ignore[dict-item]
+        Scenario(model, overrides={x: np.array([1.0, 2.0])})
 
 
 # ---------------------------------------------------------------------------
@@ -572,7 +572,7 @@ def test_cross_product_ensemble_honors_dict_override_weights():
     model = _make_model(cat)
 
     # Override to equal weights - the ensemble must reflect these, not the model probs.
-    scenario = Scenario(model, overrides={cat: {"a": 0.5, "b": 0.5}})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={cat: {"a": 0.5, "b": 0.5}})
     ens = CrossProductEnsemble(scenario, max_categorical_size=20)
 
     weights = ens.ensemble_weights[0]  # shape (2,) - one entry per outcome
@@ -595,7 +595,7 @@ def test_cross_product_ensemble_dict_override_restricts_support():
     model = _make_model(cat)
 
     # Override restricts to {a, b} with custom weights.
-    scenario = Scenario(model, overrides={cat: {"a": 0.7, "b": 0.3}})  # type: ignore[dict-item]
+    scenario = Scenario(model, overrides={cat: {"a": 0.7, "b": 0.3}})
     ens = CrossProductEnsemble(scenario, max_categorical_size=20)
 
     assignments = ens.assignments()[cat]

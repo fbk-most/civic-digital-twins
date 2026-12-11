@@ -24,6 +24,7 @@ from civic_digital_twins.dt_model.axes import (
     Linear,
     Nearest,
     Neumann,
+    SetType,
     TimeType,
     Wrap,
 )
@@ -55,6 +56,7 @@ def _assert_roundtrip(node: graph.Node, extra_ctx: dict[str, Any] | None = None)
         "Linear": Linear,
         "Nearest": Nearest,
         "Neumann": Neumann,
+        "SetType": SetType,
         "Wrap": Wrap,
     }
     if extra_ctx:
@@ -245,6 +247,59 @@ def test_broadcast_to() -> None:
 
 
 # ---------------------------------------------------------------------------
+# replace_axes
+# ---------------------------------------------------------------------------
+
+
+def test_replace_axes() -> None:
+    """Round-trip test for replace_axes, with typed axes and several pairs."""
+    local_time = DomainAxis("local_time", type=TimeType(length=24))
+    x_ax, y_ax = Axis("x", DOMAIN), Axis("y", DOMAIN)
+    a = graph.constant(7, name="a").broadcast(local_time, x_ax)
+    deps = _ctx(a)
+    _assert_roundtrip(graph.replace_axes(a, {local_time: DomainAxis("time", type=TimeType())}), deps)
+    _assert_roundtrip(graph.replace_axes(a, {x_ax: y_ax, local_time: x_ax}, name="moved"), deps)
+
+
+# ---------------------------------------------------------------------------
+# take
+# ---------------------------------------------------------------------------
+
+
+def test_take() -> None:
+    """Round-trip test for take, on a labelled and on an unlabelled axis."""
+    species = DomainAxis("species", type=SetType(labels=("oak", "pine")))
+    tree, kind = Axis("tree", DOMAIN), Axis("kind", DOMAIN)
+    table = graph.constant(1.0, name="table").broadcast(species, kind)
+    codes = graph.placeholder("codes").broadcast(tree)
+    deps = _ctx(table, codes)
+    _assert_roundtrip(graph.take(table, codes, species), deps)
+    _assert_roundtrip(graph.take(table, codes, kind, name="by kind"), deps)
+
+
+# ---------------------------------------------------------------------------
+# group_sum
+# ---------------------------------------------------------------------------
+
+
+def test_group_sum() -> None:
+    """Round-trip test for group_sum, with over= inferred and given."""
+    node = DomainAxis("node", type=SetType(labels=("a", "b")))
+    edge, mode = Axis("edge", DOMAIN), Axis("mode", DOMAIN)
+    values = graph.constant(1.0, name="values").broadcast(edge, mode)
+    codes = graph.placeholder("codes").broadcast(edge, mode)
+    deps = _ctx(values, codes)
+    _assert_roundtrip(graph.group_sum(values, codes, node, over=edge), deps)
+    _assert_roundtrip(graph.group_sum(values, codes, node, over=(edge, mode), name="all"), deps)
+
+
+def test_positions() -> None:
+    """Round-trip test for positions."""
+    _assert_roundtrip(graph.positions(DomainAxis("node", type=SetType(labels=("a", "b")))))
+    _assert_roundtrip(graph.positions(Axis("node", DOMAIN), name="pos"))
+
+
+# ---------------------------------------------------------------------------
 # function_call
 # ---------------------------------------------------------------------------
 
@@ -324,6 +379,10 @@ _TESTED_TYPES: frozenset[type] = frozenset(
         graph.gradient,
         graph.laplacian,
         graph.broadcast_to,
+        graph.replace_axes,
+        graph.take,
+        graph.group_sum,
+        graph.positions,
         graph.function_call,
     }
 )
