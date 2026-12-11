@@ -221,6 +221,8 @@ patterns, and a step-by-step Bologna walkthrough.
   - [`examples/overtourism_molveno/`](../examples/overtourism_molveno) — vertical extension with four constraints and visualisation.
 - Walk through the vertical extension pattern:
   - [`examples/overtourism_molveno/overtourism-getting-started.md`](../examples/overtourism_molveno/overtourism-getting-started.md)
+- Define your own axes:
+  - [Modelling a network](network-axes.md) — node and edge axes, shape classes, origin–destination matrices.
 - Read the reference documentation:
   - [Engine layer](design/dd-cdt-engine.md) — graph nodes, topological sorting, NumPy executor.
   - [Model / simulation layer](design/dd-cdt-model.md) — `Model`, `Evaluation`, `EvaluationResult`, design rationale.

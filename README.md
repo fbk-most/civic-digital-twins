@@ -308,6 +308,7 @@ Perform the following steps on the `dev` branch before opening the
    git log -1 --format="%ai" -- docs/design/dd-cdt-modularity.md
    git log -1 --format="%ai" -- docs/design/dd-cdt-simulation.md
    git log -1 --format="%ai" -- docs/getting-started.md
+   git log -1 --format="%ai" -- docs/network-axes.md
    ```
    Update any `Last-Updated` fields that are out of date.
 
@@ -319,6 +320,7 @@ Perform the following steps on the `dev` branch before opening the
    uv run python examples/doc/doc_modularity.py
    uv run python examples/doc/doc_simulation.py
    uv run python examples/doc/doc_getting_started.py
+   uv run python examples/doc/doc_network_axes.py
    uv run python examples/doc/doc_overtourism_getting_started.py
    uv run python examples/doc/doc_readme.py
    ```
@@ -493,6 +495,7 @@ gh workflow run <workflow-file> --ref <branch-name>
 | Document | Description |
 | -------- | ----------- |
 | [Getting Started](docs/getting-started.md) | Step-by-step guide: define a model with `@define`/`compute()`, sample with `DistributionEnsemble`, evaluate with `Evaluation`. |
+| [Modelling a Network](docs/network-axes.md) | Tutorial on defining axes: custom node and edge axis types declared by a network object, shape classes, structure and state, `take` and `group_sum`, functions with axis signatures, what-if scenarios, origin–destination matrices, results by label. |
 | [dd-cdt-engine.md](docs/design/dd-cdt-engine.md) | DSL compiler engine — graph nodes, topological sorting, NumPy executor. |
 | [dd-cdt-model.md](docs/design/dd-cdt-model.md) | Model layer reference — index types, `@define`/`compute()`, `Model`, `Evaluation`, `EvaluationResult`, and the domain modeling pattern. |
 | [dd-cdt-modularity.md](docs/design/dd-cdt-modularity.md) | Model modularity concept guide — `@define`/`compute()`, `ModelVariant`, decomposition patterns, and Bologna worked example. |

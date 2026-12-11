@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `docs/network-axes.md` — a tutorial on defining axes, built on a road
+  network: node and edge axis types and a network object that declares both
+  axes, axes declared once and built from the data, shape classes, the
+  structure of the network as constants and its state as inputs, `take`
+  from nodes to edges, `group_sum` from edges to nodes, a shortest-path
+  function with an axis signature that receives the topology as arguments,
+  what-if scenarios, an origin–destination matrix with `replace_axis`,
+  results by label. Its snippets run in `examples/doc/doc_network_axes.py`.
+
 ## [0.13.0] - 2026-12-10
 
 ### Upgrading from 0.12.0
