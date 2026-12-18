@@ -93,41 +93,39 @@ def forest(*roots: graph.Node, boundary: Container[graph.Node] | None = None) ->
     # ensure the boundary is not none to simplify the check below
     boundary = boundary if boundary is not None else ()
 
-    def _visit(node: graph.Node) -> None:
-        # Ensure we only visit a node at most once
-        if node in visited:
-            return
-
-        # Ensure there are no cycles (the input should be a DAG anyway)
-        if node in visiting:
-            raise ValueError(
-                f"linearize: cycle detected in computation graph at node {node.name or f'<unnamed node {node.id}>'}"
-            )
-
-        # Register that we're visiting this node
-        visiting.add(node)
-
-        # Stop recursing when we reach the boundary
-        if node not in boundary:
-            # Get dependent nodes based on this node's type
-            deps = _get_dependencies(node)
-
-            # Visit all dependencies first
-            for dep in deps:
-                _visit(dep)
-
-        # We are not visiting this node anymore
-        visiting.remove(node)
-
-        # We have visited this node
-        visited.add(node)
-
-        # We can append this node to the final plan
-        plan.append(node)
-
-    # Start visiting from the root nodes
+    # Iterative post-order DFS: deep graphs must not exhaust the Python stack.
+    # Each stack entry is (node, expanded); expanded entries are popped after
+    # all their dependencies and append the node to the plan.
     for node in roots:
-        _visit(node)
+        stack: list[tuple[graph.Node, bool]] = [(node, False)]
+        while stack:
+            current, expanded = stack.pop()
+            if expanded:
+                visiting.discard(current)
+                visited.add(current)
+                plan.append(current)
+                continue
+            # Ensure we only visit a node at most once
+            if current in visited:
+                continue
+
+            # Ensure there are no cycles (the input should be a DAG anyway)
+            if current in visiting:
+                label = current.name or f"<unnamed node {current.id}>"
+                raise ValueError(f"linearize: cycle detected in computation graph at node {label}")
+
+            # Register that we're visiting this node
+            visiting.add(current)
+            stack.append((current, True))
+
+            # Stop recursing when we reach the boundary
+            if current not in boundary:
+                # Get dependent nodes based on this node's type
+                deps = _get_dependencies(current)
+
+                # Visit all dependencies first (reversed so the first dep is popped first)
+                for dep in reversed(deps):
+                    stack.append((dep, False))
 
     # Return the linearized plan to the caller
     return plan

@@ -338,3 +338,18 @@ def test_boundary():
     # Make sure the generated plan is correct
     assert len(plan2) == 1
     assert plan2[0] == g
+
+
+def test_deep_chain_does_not_hit_recursion_limit():
+    """A deep linear graph (issue #301) linearizes without RecursionError."""
+    x = graph.placeholder("x")
+    expected = x
+    for _ in range(1000):
+        expected = graph.add(expected, graph.constant(1.0))
+
+    plan = linearize.forest(expected)
+
+    assert len(plan) == 2001
+    assert plan[0] is x
+    assert plan[-1] is expected
+    assert find_node_idx(plan, x) == 0
