@@ -1414,3 +1414,14 @@ class TestOrderedAxisOperators:
         node = graph.array_placeholder("load", axes=(axis,))
         assert node.cumulative(axis).output_axes == (axis,)
         assert node.diff(axis).output_axes == (axis,)
+
+
+def test_deep_chain_output_axes_does_not_hit_recursion_limit():
+    """output_axes resolves deep operand chains iteratively (issue #301)."""
+    cell = Axis("cell", DOMAIN)
+    node = graph.array_placeholder("field", axes=(cell,))
+    for _ in range(1500):
+        node = graph.add(node, graph.constant(1.0))
+
+    assert node.output_axes == (cell,)
+    assert node.left.output_axes == (cell,)

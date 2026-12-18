@@ -209,6 +209,79 @@ Scalar = bool | float | int | str
 """Type alias for supported scalar value types."""
 
 
+class _cached_output_axes(functools.cached_property):
+    """Cached ``output_axes`` that resolves deep graphs iteratively.
+
+    Subclass overrides normally recurse through operand ``output_axes`` and hit
+    ``RecursionError`` on long chains. On a cache miss this walks the dependency
+    subgraph with an explicit stack and fills every node's cache bottom-up, then
+    the override runs with its operand values already cached.
+    """
+
+    def __get__(self, instance: Node | None, owner: type | None = None) -> tuple[Axis, ...]:
+        if instance is None:
+            return self  # type: ignore[return-value]
+        cached = instance.__dict__.get("output_axes")
+        if cached is not None:
+            return cast(tuple[Axis, ...], cached)
+        _resolve_output_axes(instance)
+        return cast(tuple[Axis, ...], instance.__dict__["output_axes"])
+
+
+def _output_axes_dependencies(node: Node) -> tuple[Node, ...]:
+    """Operands whose ``output_axes`` *node*'s own override reads."""
+    if isinstance(node, BinaryOp):
+        return (node.left, node.right)
+    if isinstance(node, UnaryOp):
+        return (node.node,)
+    if isinstance(node, where):
+        return (node.condition, node.then, node.otherwise)
+    if isinstance(node, MultiClauseOp):
+        deps: list[Node] = []
+        for cond, val in node.clauses:
+            deps.append(cond)
+            deps.append(val)
+        deps.append(node.default_value)
+        return tuple(deps)
+    if isinstance(node, (ProjectionOp, AxisOp, laplacian, broadcast_to)):
+        return (node.node,)
+    if isinstance(node, function_call):
+        return tuple(node.arguments)
+    return ()
+
+
+def _resolve_output_axes(root: Node) -> None:
+    """Fill ``output_axes`` caches for *root*'s subgraph in post-order, without recursion."""
+    visiting: set[Node] = set()
+    stack: list[tuple[Node, bool]] = [(root, False)]
+    while stack:
+        node, expanded = stack.pop()
+        if expanded:
+            visiting.discard(node)
+            if "output_axes" not in node.__dict__:
+                descriptor = None
+                for cls in type(node).__mro__:
+                    if "output_axes" in cls.__dict__:
+                        descriptor = cls.__dict__["output_axes"]
+                        break
+                if isinstance(descriptor, functools.cached_property):
+                    node.__dict__["output_axes"] = descriptor.func(node)
+                else:
+                    node.__dict__["output_axes"] = node.output_axes
+            continue
+        if "output_axes" in node.__dict__:
+            continue
+        if node in visiting:
+            raise RecursionError(
+                f"cycle detected while resolving output_axes at node {node.name or f'<unnamed node {node.id}>'}"
+            )
+        visiting.add(node)
+        stack.append((node, True))
+        for dep in reversed(_output_axes_dependencies(node)):
+            if "output_axes" not in dep.__dict__:
+                stack.append((dep, False))
+
+
 NODE_FLAG_TRACE = compileflags.TRACE
 """Inserts a tracepoint at the corresponding graph node."""
 
@@ -332,7 +405,7 @@ class Node[T]:
         self.flags = 0
         self.id = _id_generator.add(1)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Semantic domain axes carried by this node's output.
 
@@ -685,7 +758,7 @@ class array_constant[T](Node[T]):
         self.values: ArrayLike = values
         self._axes = axes
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the declared domain axes for this node."""
         return self._axes
@@ -713,7 +786,7 @@ class array_placeholder[T](Node[T]):
         validate_distinct_axes(f"array_placeholder {name!r}", axes)
         self._axes = axes
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the declared domain axes for this node."""
         return self._axes
@@ -736,7 +809,7 @@ class BinaryOp[T](Node[T]):
         self.left = ensure_node(left)
         self.right = ensure_node(right)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the union of the left and right operand axes."""
         return union_axes(self.left.output_axes, self.right.output_axes)
@@ -753,7 +826,7 @@ class UnaryOp[T](Node[T]):
         super().__init__(name)
         self.node = ensure_node(node)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Propagate the operand's axes unchanged."""
         return self.node.output_axes
@@ -1015,7 +1088,7 @@ class where[C, T](Node[T]):
         self.then = ensure_node(then)
         self.otherwise = ensure_node(otherwise)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the union of condition, then, and otherwise axes."""
         return union_axes(self.condition.output_axes, self.then.output_axes, self.otherwise.output_axes)
@@ -1043,7 +1116,7 @@ class MultiClauseOp[C, T](Node[T]):
         self.clauses = clauses
         self.default_value = default_value
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the union of all clause condition, clause value, and default axes."""
         clause_seqs = [ax for cond, val in self.clauses for ax in (cond.output_axes, val.output_axes)]
@@ -1299,7 +1372,7 @@ class ProjectionOp[T](Node[T]):
         """Return the axis being reduced."""
         return (self.axis,)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return input axes minus the axis being reduced."""
         return tuple(ax for ax in self.node.output_axes if ax != self.axis)
@@ -1542,7 +1615,7 @@ class AxisOp[T](Node[T]):
         """Return the axis operated along."""
         return (self.axis,)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Propagate the operand's axes unchanged."""
         return self.node.output_axes
@@ -1706,7 +1779,7 @@ class laplacian[T](Node[T]):
         """Return the axes the Laplacian is taken over."""
         return self.axes
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Propagate the operand's axes unchanged."""
         return self.node.output_axes
@@ -1748,7 +1821,7 @@ class broadcast_to[T](Node[T]):
         self.node = node
         self.axes = axes
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the union of the operand's own axes and the declared additional axes."""
         return union_axes(self.node.output_axes, self.axes)
@@ -1831,7 +1904,7 @@ class replace_axes[T](Node[T]):
         """Return the source and target axes of every pair."""
         return tuple(ax for pair in self.mapping for ax in pair)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the operand's axes, each source replaced by its target."""
         return self._output_axes
@@ -1971,7 +2044,7 @@ class take[T](Node[T]):
         """Return the axis looked up along."""
         return (self.axis,)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the table's axes, the looked-up axis replaced by the axes of the codes."""
         return self._output_axes
@@ -2097,7 +2170,7 @@ class group_sum[T](Node[T]):
         """Return the axis receiving the sums and the axes added up along."""
         return (self.axis, *self.over)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the axes of the values and codes, the axes added up along replaced by the receiving axis."""
         return self._output_axes
@@ -2144,7 +2217,7 @@ class positions[T](Node[T]):
         """Return the axis whose positions this node gives."""
         return (self.axis,)
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the axis."""
         return (self.axis,)
@@ -2304,7 +2377,7 @@ class function_call[T](Node[T]):
             union_axes(arg.output_axes, expected)
         return FunctionSignature(tuple(input_axes), tuple(output_axes))
 
-    @functools.cached_property
+    @_cached_output_axes
     def output_axes(self) -> tuple[Axis, ...]:
         """Return the signature's output axes, else the conservative union of input axes."""
         if self.signature is not None:
